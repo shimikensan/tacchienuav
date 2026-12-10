@@ -1,7 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { ChevronDown, ChevronUp, Map as MapIcon, RotateCcw } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Map as MapIcon,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+} from 'lucide-react';
 import type {
   AESARadarParams,
   EOIRCameraParams,
@@ -98,13 +105,104 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
   const spoofPushPolyRef = useRef<L.Polyline | null>(null);
   const safeZoneMarkerRef = useRef<L.CircleMarker | null>(null);
 
+  const DEFAULT_WIDTH = 356;
+  const DEFAULT_MAP_HEIGHT = 188;
+  const MIN_WIDTH = 356;
+  const MIN_MAP_HEIGHT = 160;
+
   const [collapsed, setCollapsed] = useState(false);
   const [placementTarget, setPlacementTarget] = useState<MapPlacementTarget>('station');
+  const [panelWidth, setPanelWidth] = useState<number>(DEFAULT_WIDTH);
+  const [mapHeight, setMapHeight] = useState<number>(DEFAULT_MAP_HEIGHT);
+  const [isResizing, setIsResizing] = useState<boolean>(false);
+
+  const dragStateRef = useRef<{
+    axis: 'top' | 'right' | 'corner';
+    startX: number;
+    startY: number;
+    startW: number;
+    startH: number;
+  } | null>(null);
+  const prevSizeBeforeExpandRef = useRef<{ w: number; h: number } | null>(null);
 
   const placementTargetRef = useRef<MapPlacementTarget>(placementTarget);
   const onSelectCoordsRef = useRef(onSelectCoords);
   const onPlaceUAVRef = useRef(onPlaceUAV);
   const onPlacePilotRef = useRef(onPlacePilot);
+
+  const isExpanded = panelWidth > 460 || mapHeight > 300;
+
+  const getMaxDimensions = useCallback(() => {
+    const maxW = Math.max(MIN_WIDTH + 60, window.innerWidth - 360);
+    const maxH = Math.max(MIN_MAP_HEIGHT + 80, window.innerHeight - 178);
+    return { maxW, maxH };
+  }, []);
+
+  const handleToggleExpand = useCallback(() => {
+    if (collapsed) {
+      setCollapsed(false);
+    }
+    if (isExpanded) {
+      const prev = prevSizeBeforeExpandRef.current;
+      setPanelWidth(prev ? prev.w : DEFAULT_WIDTH);
+      setMapHeight(prev ? prev.h : DEFAULT_MAP_HEIGHT);
+      prevSizeBeforeExpandRef.current = null;
+    } else {
+      prevSizeBeforeExpandRef.current = { w: panelWidth, h: mapHeight };
+      const { maxW, maxH } = getMaxDimensions();
+      setPanelWidth(Math.min(maxW, 660));
+      setMapHeight(Math.min(maxH, 440));
+    }
+  }, [collapsed, isExpanded, panelWidth, mapHeight, getMaxDimensions]);
+
+  const startResize = useCallback(
+    (axis: 'top' | 'right' | 'corner', ev: React.PointerEvent<HTMLDivElement>) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.currentTarget.setPointerCapture(ev.pointerId);
+      dragStateRef.current = {
+        axis,
+        startX: ev.clientX,
+        startY: ev.clientY,
+        startW: panelWidth,
+        startH: mapHeight,
+      };
+      setIsResizing(true);
+    },
+    [panelWidth, mapHeight]
+  );
+
+  const onResizeMove = useCallback(
+    (ev: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      ev.preventDefault();
+      const { maxW, maxH } = getMaxDimensions();
+      if (drag.axis === 'right' || drag.axis === 'corner') {
+        const nextW = Math.round(
+          Math.max(MIN_WIDTH, Math.min(maxW, drag.startW + (ev.clientX - drag.startX)))
+        );
+        setPanelWidth(nextW);
+      }
+      if (drag.axis === 'top' || drag.axis === 'corner') {
+        const nextH = Math.round(
+          Math.max(MIN_MAP_HEIGHT, Math.min(maxH, drag.startH - (ev.clientY - drag.startY)))
+        );
+        setMapHeight(nextH);
+      }
+    },
+    [getMaxDimensions]
+  );
+
+  const endResize = useCallback((ev: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current) return;
+    if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
+      ev.currentTarget.releasePointerCapture(ev.pointerId);
+    }
+    dragStateRef.current = null;
+    setIsResizing(false);
+    window.requestAnimationFrame(() => mapRef.current?.invalidateSize({ animate: false }));
+  }, []);
 
   useEffect(() => {
     placementTargetRef.current = placementTarget;
@@ -244,13 +342,41 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-invalidate Leaflet layout when un-collapsed
+  // Re-invalidate Leaflet layout when un-collapsed or resized
   useEffect(() => {
     if (!collapsed && mapRef.current) {
-      const id = window.setTimeout(() => mapRef.current?.invalidateSize(), 180);
-      return () => window.clearTimeout(id);
+      const raf = window.requestAnimationFrame(() =>
+        mapRef.current?.invalidateSize({ animate: false })
+      );
+      const id = window.setTimeout(() => mapRef.current?.invalidateSize({ animate: false }), 160);
+      return () => {
+        window.cancelAnimationFrame(raf);
+        window.clearTimeout(id);
+      };
     }
-  }, [collapsed]);
+  }, [collapsed, panelWidth, mapHeight]);
+
+  // Keep Leaflet synchronized if browser viewport resizes
+  useEffect(() => {
+    const el = mapContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      mapRef.current?.invalidateSize({ animate: false });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Clamp saved dimensions if browser window shrinks
+  useEffect(() => {
+    const onWinResize = () => {
+      const { maxW, maxH } = getMaxDimensions();
+      setPanelWidth((w) => Math.min(w, maxW));
+      setMapHeight((h) => Math.min(h, maxH));
+    };
+    window.addEventListener('resize', onWinResize);
+    return () => window.removeEventListener('resize', onWinResize);
+  }, [getMaxDimensions]);
 
   // Switch Basemap Tile Layer
   useEffect(() => {
@@ -474,8 +600,49 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
   return (
     <section
       aria-label="Bản đồ chiến thuật 2D"
-      className="fixed bottom-3 left-3 z-20 w-[336px] rounded-lg border border-slate-700/85 bg-slate-900/85 backdrop-blur-md shadow-2xl overflow-hidden transition-all"
+      style={{ width: collapsed ? DEFAULT_WIDTH : panelWidth }}
+      className={`fixed bottom-3 left-3 ${
+        isExpanded || isResizing ? 'z-[25]' : 'z-20'
+      } rounded-lg border ${
+        isResizing ? 'border-sky-400/80 select-none' : 'border-slate-700/85'
+      } bg-slate-900/88 backdrop-blur-md shadow-2xl overflow-hidden`}
     >
+      {/* Interactive Edge & Top-Right Corner Resize Handles (when expanded/visible) */}
+      {!collapsed && (
+        <>
+          <div
+            role="separator"
+            aria-label="Kéo để thay đổi chiều cao bản đồ"
+            onPointerDown={(e) => startResize('top', e)}
+            onPointerMove={onResizeMove}
+            onPointerUp={endResize}
+            onPointerCancel={endResize}
+            className="absolute top-0 left-0 right-3.5 h-1.5 z-30 cursor-ns-resize hover:bg-sky-400/35 transition-colors"
+          />
+          <div
+            role="separator"
+            aria-label="Kéo để thay đổi chiều rộng bản đồ"
+            onPointerDown={(e) => startResize('right', e)}
+            onPointerMove={onResizeMove}
+            onPointerUp={endResize}
+            onPointerCancel={endResize}
+            className="absolute top-3.5 right-0 bottom-0 w-1.5 z-30 cursor-ew-resize hover:bg-sky-400/35 transition-colors"
+          />
+          <div
+            role="separator"
+            aria-label="Kéo góc để phóng to hoặc thu nhỏ bản đồ"
+            title="Kéo góc để thay đổi kích thước bản đồ"
+            onPointerDown={(e) => startResize('corner', e)}
+            onPointerMove={onResizeMove}
+            onPointerUp={endResize}
+            onPointerCancel={endResize}
+            className="absolute top-0 right-0 w-3.5 h-3.5 z-40 cursor-nesw-resize group flex items-start justify-end p-0.5"
+          >
+            <span className="block w-2 h-2 border-t-2 border-r-2 border-slate-500/80 group-hover:border-sky-400 rounded-tr-[2px] transition-colors" />
+          </div>
+        </>
+      )}
+
       {/* Header Bar */}
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-700/80 bg-slate-950/60">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -485,7 +652,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0 pr-1.5">
           {(['dark', 'satellite', 'street'] as MapLayerType[]).map((layer) => (
             <button
               key={layer}
@@ -500,11 +667,22 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
               {TILE_CONFIG[layer].label}
             </button>
           ))}
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={handleToggleExpand}
+              title={isExpanded ? 'Thu về kích thước mặc định' : 'Phóng to bản đồ để chọn vị trí'}
+              aria-label={isExpanded ? 'Thu về kích thước mặc định' : 'Phóng to bản đồ'}
+              className="ml-0.5 p-1 text-slate-400 hover:text-sky-300 rounded transition-colors shrink-0 cursor-pointer"
+            >
+              {isExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setCollapsed((v) => !v)}
             aria-label={collapsed ? 'Mở rộng bản đồ' : 'Thu gọn bản đồ'}
-            className="ml-0.5 p-1 text-slate-400 hover:text-slate-100 rounded transition-colors shrink-0 cursor-pointer"
+            className="p-1 text-slate-400 hover:text-slate-100 rounded transition-colors shrink-0 cursor-pointer"
           >
             {collapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
@@ -551,7 +729,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
           )}
         </div>
 
-        <div className="relative h-[188px] w-full">
+        <div className="relative w-full" style={{ height: mapHeight }}>
           <div ref={mapContainerRef} className="h-full w-full cursor-crosshair" />
           <div className="pointer-events-none absolute top-2 left-2 z-[400] rounded bg-slate-950/85 border border-slate-700/80 px-2 py-0.5 text-[9.5px] text-slate-300 flex items-center gap-1.5">
             <span
