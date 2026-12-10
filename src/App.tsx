@@ -39,6 +39,10 @@ const INITIAL_RF_SENSOR: RFSensorParams = {
   environment: 'open',
   uavOrbitDistanceM: 460,
   uavAltitudeM: 110,
+  remoteIdEnabled: true,
+  remoteIdProtocol: 'dji_droneid',
+  pilotAzimuthDeg: 215,
+  pilotDistanceM: 560,
 };
 
 const INITIAL_AESA_RADAR: AESARadarParams = {
@@ -191,6 +195,14 @@ export default function App() {
     if (subsystem === 'rf-sensor') {
       const st = telemetry.rfSensor.status;
       if (st === 'DETECTED') {
+        const rid = telemetry.rfSensor.remoteId;
+        if (rid.status === 'DECODED') {
+          return {
+            tone: 'cyan',
+            title: `REMOTE ID ĐÃ GIẢI MÃ — ${rid.uasId}`,
+            detail: `UAV ${Math.round(telemetry.rfSensor.uavDistanceM)}m (${Math.round(telemetry.rfSensor.uavAzimuthDeg)}°) · Pilot ${Math.round(rid.pilotDistanceM)}m (${Math.round(rid.pilotAzimuthDeg)}°)`,
+          };
+        }
         return {
           tone: 'cyan',
           title: 'PHÁT HIỆN TÍN HIỆU UAV',

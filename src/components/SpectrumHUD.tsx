@@ -218,30 +218,72 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
         {/* Live Numeric Readouts Strip */}
         <div className="px-3 py-2 border-t border-slate-800 bg-slate-950/75 text-[11px]">
         {subsystem === 'rf-sensor' && (
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-3 font-mono tabular-nums text-slate-300">
-              <span>
-                Rx:{' '}
-                <strong className="text-cyan-300">
-                  {telemetry ? `${telemetry.rfSensor.rxPowerDbm.toFixed(1)} dBm` : '--'}
-                </strong>
-              </span>
-              <span>
-                DF:{' '}
-                <strong className="text-slate-100">
-                  {telemetry ? `${Math.round(telemetry.rfSensor.uavAzimuthDeg)}°` : '--'}
-                </strong>
-              </span>
-              <span>
-                Ngẩng:{' '}
-                <strong className="text-slate-100">
-                  {telemetry ? `${telemetry.rfSensor.uavElevationDeg.toFixed(0)}°` : '--'}
-                </strong>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-3 font-mono tabular-nums text-slate-300">
+                <span>
+                  Rx:{' '}
+                  <strong className="text-cyan-300">
+                    {telemetry ? `${telemetry.rfSensor.rxPowerDbm.toFixed(1)} dBm` : '--'}
+                  </strong>
+                </span>
+                <span>
+                  DF:{' '}
+                  <strong className="text-slate-100">
+                    {telemetry ? `${Math.round(telemetry.rfSensor.uavAzimuthDeg)}°` : '--'}
+                  </strong>
+                </span>
+                <span>
+                  Ngẩng:{' '}
+                  <strong className="text-slate-100">
+                    {telemetry ? `${telemetry.rfSensor.uavElevationDeg.toFixed(0)}°` : '--'}
+                  </strong>
+                </span>
+              </div>
+              <span className={`font-semibold text-[11px] whitespace-nowrap ${rfStatus.colorClass}`}>
+                {rfStatus.text}
               </span>
             </div>
-            <span className={`font-semibold text-[11px] whitespace-nowrap ${rfStatus.colorClass}`}>
-              {rfStatus.text}
-            </span>
+
+            {rfSensor.remoteIdEnabled && telemetry && (
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/90 font-mono text-[10px] tabular-nums">
+                {telemetry.rfSensor.remoteId.status === 'DECODED' ? (
+                  <>
+                    <span className="text-emerald-300 font-semibold truncate">
+                      RID: {telemetry.rfSensor.remoteId.uasId}
+                    </span>
+                    <span className="text-slate-300 whitespace-nowrap shrink-0">
+                      Pilot:{' '}
+                      <strong className="text-emerald-300">
+                        {Math.round(telemetry.rfSensor.remoteId.pilotDistanceM)}m ·{' '}
+                        {Math.round(telemetry.rfSensor.remoteId.pilotAzimuthDeg)}°
+                      </strong>
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-slate-400 truncate">
+                      Remote ID ({telemetry.rfSensor.remoteId.protocolLabel})
+                    </span>
+                    <span
+                      className={`font-semibold whitespace-nowrap shrink-0 ${
+                        telemetry.rfSensor.remoteId.status === 'BAND_MISMATCH'
+                          ? 'text-amber-400'
+                          : telemetry.rfSensor.remoteId.status === 'WEAK_SIGNAL'
+                            ? 'text-amber-300'
+                            : 'text-slate-500'
+                      }`}
+                    >
+                      {telemetry.rfSensor.remoteId.status === 'BAND_MISMATCH'
+                        ? 'LỆCH BĂNG TẦN'
+                        : telemetry.rfSensor.remoteId.status === 'WEAK_SIGNAL'
+                          ? 'SNR YẾU – CHƯA GIẢI MÃ'
+                          : 'CHỜ GÓI TIN RID'}
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -446,10 +488,20 @@ function renderRFSpectrum(
 
   const rxPower = telem ? telem.rfSensor.rxPowerDbm : -95;
   const detected = telem?.rfSensor.status === 'DETECTED';
+  const rid = telem?.rfSensor.remoteId;
+  const ridDecoded = rid?.status === 'DECODED';
+  const ridBandOk = rid && rid.status !== 'BAND_MISMATCH' && rid.status !== 'DISABLED';
   const noiseFloorDb = -112;
 
   const videoCenterNorm = 0.56;
   const rcHopNorm = 0.22 + (0.58 * ((Math.floor(t * 5) * 37) % 100)) / 100;
+  const ridCenterNorm =
+    params.remoteIdProtocol === 'ble5_lr'
+      ? 0.24
+      : params.remoteIdProtocol === 'wifi_nan'
+        ? 0.36
+        : 0.44;
+  const ridBurstPulse = 0.72 + 0.28 * Math.abs(Math.sin(t * (rid?.packetRateHz || 2) * Math.PI));
 
   ctx.beginPath();
   const bins = 120;
@@ -474,6 +526,17 @@ function renderRFSpectrum(
       db = Math.max(db, rcDb);
     }
 
+    // Remote ID broadcast beacon spike (narrowband packet burst)
+    if (params.remoteIdEnabled && ridBandOk) {
+      const dRid = Math.abs(u - ridCenterNorm);
+      if (dRid < 0.036) {
+        const ridShape = Math.exp(-Math.pow(dRid / 0.012, 2));
+        const ridPeak = rxPower - 1.5;
+        const ridDb = noiseFloorDb + Math.max(0, ridPeak - noiseFloorDb) * ridShape * ridBurstPulse;
+        db = Math.max(db, ridDb);
+      }
+    }
+
     const y = dbToY(db);
     if (i === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
@@ -489,11 +552,68 @@ function renderRFSpectrum(
   ctx.fillStyle = detected ? 'rgba(6, 182, 212, 0.18)' : 'rgba(100, 116, 139, 0.12)';
   ctx.fill();
 
+  // Highlight Remote ID Beacon Spike in Emerald when decoded
+  if (params.remoteIdEnabled && ridDecoded) {
+    const rxX = padL + ridCenterNorm * plotW;
+    const rxY = dbToY(rxPower - 1.5);
+    ctx.save();
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath();
+    ctx.moveTo(rxX, rxY);
+    ctx.lineTo(rxX, padT + plotH);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = '#34d399';
+    ctx.fillText('Remote ID', rxX - 22, Math.max(padT + 10, rxY - 5));
+  }
+
   if (detected) {
     const vx = padL + videoCenterNorm * plotW;
     const vy = dbToY(rxPower);
     ctx.fillStyle = '#67e8f9';
     ctx.fillText('OFDM Video', vx - 24, Math.max(padT + 10, vy - 5));
+  }
+
+  // Compact Decoded Remote ID Packet Telemetry Overlay (top-right inside spectrum plot)
+  if (params.remoteIdEnabled && rid) {
+    if (ridDecoded) {
+      const boxW = 166;
+      const boxH = 44;
+      const boxX = w - padR - boxW - 3;
+      const boxY = padT + 2;
+      ctx.fillStyle = 'rgba(2, 16, 20, 0.86)';
+      ctx.fillRect(boxX, boxY, boxW, boxH);
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.65)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+      ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#34d399';
+      ctx.fillText(`RID LOCK · CRC ${rid.crcValidPct.toFixed(1)}%`, boxX + 5, boxY + 11);
+
+      ctx.font = '8.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillText(`UAV: ${rid.uavLat.toFixed(4)}N, ${rid.uavLng.toFixed(4)}E`, boxX + 5, boxY + 24);
+      ctx.fillStyle = '#a7f3d0';
+      ctx.fillText(`PLT: ${rid.pilotLat.toFixed(4)}N, ${rid.pilotLng.toFixed(4)}E`, boxX + 5, boxY + 36);
+    } else if (rid.status === 'BAND_MISMATCH' || rid.status === 'WEAK_SIGNAL') {
+      const tag = rid.status === 'BAND_MISMATCH' ? 'RID: CẦN 2.4/5.8 GHz' : 'RID: SNR YẾU';
+      const boxW = 122;
+      const boxH = 16;
+      const boxX = w - padR - boxW - 3;
+      const boxY = padT + 2;
+      ctx.fillStyle = 'rgba(28, 16, 4, 0.85)';
+      ctx.fillRect(boxX, boxY, boxW, boxH);
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.6)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(boxX, boxY, boxW, boxH);
+      ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillText(tag, boxX + 5, boxY + 11);
+    }
   }
 }
 

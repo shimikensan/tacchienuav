@@ -84,6 +84,8 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
   const sectorPolyRef = useRef<L.Polygon | null>(null);
   const uavMarkerRef = useRef<L.CircleMarker | null>(null);
   const pilotMarkerRef = useRef<L.CircleMarker | null>(null);
+  const pilotLinkPolyRef = useRef<L.Polyline | null>(null);
+  const remoteIdLineRef = useRef<L.Polyline | null>(null);
   const safeZoneMarkerRef = useRef<L.CircleMarker | null>(null);
   const onSelectCoordsRef = useRef(onSelectCoords);
 
@@ -148,13 +150,29 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
     uavMarkerRef.current = uavMarker;
 
     const pilotMarker = L.circleMarker([coords.lat, coords.lng], {
-      radius: 4,
+      radius: 4.5,
       color: '#ecfdf5',
       weight: 1.5,
       fillColor: '#10b981',
       fillOpacity: 1,
     });
     pilotMarkerRef.current = pilotMarker;
+
+    const pilotLinkPoly = L.polyline([], {
+      color: '#34d399',
+      weight: 1.4,
+      opacity: 0.78,
+      dashArray: '4 4',
+    });
+    pilotLinkPolyRef.current = pilotLinkPoly;
+
+    const remoteIdLine = L.polyline([], {
+      color: '#22d3ee',
+      weight: 1.2,
+      opacity: 0.72,
+      dashArray: '2 4',
+    });
+    remoteIdLineRef.current = remoteIdLine;
 
     const safeZoneMarker = L.circleMarker([coords.lat, coords.lng], {
       radius: 6,
@@ -298,19 +316,53 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
     }
 
     if (pilotMarkerRef.current) {
-      if (subsystem === 'rf-jammer' && telemetry) {
-        const pilotLL = metersOffsetToLatLng(
+      const showRidPilot =
+        subsystem === 'rf-sensor' &&
+        telemetry?.rfSensor.remoteId.status === 'DECODED';
+      const showPilot = (subsystem === 'rf-jammer' || showRidPilot) && Boolean(telemetry);
+
+      if (showPilot && telemetry) {
+        const pilotRel = showRidPilot
+          ? telemetry.rfSensor.remoteId.pilotRelMeters
+          : telemetry.pilotRelMeters;
+        const pilotLL = metersOffsetToLatLng(coords.lat, coords.lng, pilotRel.x, pilotRel.z);
+        const uavLL = metersOffsetToLatLng(
           coords.lat,
           coords.lng,
-          telemetry.pilotRelMeters.x,
-          telemetry.pilotRelMeters.z
+          telemetry.uavRelMeters.x,
+          telemetry.uavRelMeters.z
         );
         pilotMarkerRef.current.setLatLng(pilotLL);
         if (!map.hasLayer(pilotMarkerRef.current)) {
           pilotMarkerRef.current.addTo(map);
         }
-      } else if (map.hasLayer(pilotMarkerRef.current)) {
-        map.removeLayer(pilotMarkerRef.current);
+
+        if (pilotLinkPolyRef.current) {
+          pilotLinkPolyRef.current.setLatLngs([pilotLL, uavLL]);
+          if (!map.hasLayer(pilotLinkPolyRef.current)) {
+            pilotLinkPolyRef.current.addTo(map);
+          }
+        }
+        if (remoteIdLineRef.current) {
+          if (showRidPilot) {
+            remoteIdLineRef.current.setLatLngs([[coords.lat, coords.lng], pilotLL]);
+            if (!map.hasLayer(remoteIdLineRef.current)) {
+              remoteIdLineRef.current.addTo(map);
+            }
+          } else if (map.hasLayer(remoteIdLineRef.current)) {
+            map.removeLayer(remoteIdLineRef.current);
+          }
+        }
+      } else {
+        if (map.hasLayer(pilotMarkerRef.current)) {
+          map.removeLayer(pilotMarkerRef.current);
+        }
+        if (pilotLinkPolyRef.current && map.hasLayer(pilotLinkPolyRef.current)) {
+          map.removeLayer(pilotLinkPolyRef.current);
+        }
+        if (remoteIdLineRef.current && map.hasLayer(remoteIdLineRef.current)) {
+          map.removeLayer(remoteIdLineRef.current);
+        }
       }
     }
 
@@ -394,6 +446,18 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
             <Crosshair className="w-3 h-3 text-sky-400 shrink-0" />
             <span>Nhấp bản đồ để di dời trạm</span>
           </div>
+          {subsystem === 'rf-sensor' && telemetry?.rfSensor.remoteId.status === 'DECODED' && (
+            <div className="pointer-events-none absolute bottom-2 left-2 z-[400] rounded bg-slate-950/85 border border-emerald-500/45 px-2 py-0.5 text-[9.5px] font-mono text-emerald-300 flex items-center gap-2">
+              <span className="flex items-center gap-1">
+                <span className="inline-block w-2 h-2 rounded-full bg-rose-500" />
+                UAV
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" />
+                PILOT (RID)
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Synchronized Radius & Coordinates Footer */}

@@ -7,10 +7,17 @@ export interface StationCoords {
   lng: number;
 }
 
-/* ---------- Subsystem 1: RF Sensor ---------- */
+/* ---------- Subsystem 1: RF Sensor (+ Remote ID Decoding) ---------- */
 export type RFAntennaType = 'omni' | 'sector';
 export type RFScanBand = '900' | '2400' | '5800';
 export type RFEnvironment = 'open' | 'suburban' | 'urban';
+export type RemoteIdProtocol = 'dji_droneid' | 'wifi_nan' | 'ble5_lr';
+export type RemoteIdStatus =
+  | 'DISABLED'
+  | 'DECODED'
+  | 'WEAK_SIGNAL'
+  | 'BAND_MISMATCH'
+  | 'NO_SIGNAL';
 
 export interface RFSensorParams {
   antennaType: RFAntennaType;
@@ -21,6 +28,11 @@ export interface RFSensorParams {
   environment: RFEnvironment;
   uavOrbitDistanceM: number; // 80 - 1600 m
   uavAltitudeM: number; // 20 - 300 m
+  // Remote ID Decoding parameters
+  remoteIdEnabled: boolean;
+  remoteIdProtocol: RemoteIdProtocol;
+  pilotAzimuthDeg: number; // 0 - 360 deg (simulated Pilot position)
+  pilotDistanceM: number; // 150 - 1200 m
 }
 
 export type RFDetectionStatus =
@@ -29,6 +41,29 @@ export type RFDetectionStatus =
   | 'OUT_OF_RANGE'
   | 'OUT_OF_SECTOR'
   | 'NLOS_WEAK';
+
+export interface RemoteIdTelemetry {
+  enabled: boolean;
+  protocol: RemoteIdProtocol;
+  protocolLabel: string;
+  channelLabel: string;
+  status: RemoteIdStatus;
+  uasId: string;
+  uavModel: string;
+  uavLat: number;
+  uavLng: number;
+  uavAltM: number;
+  uavSpeedMs: number;
+  uavHeadingDeg: number;
+  pilotLat: number;
+  pilotLng: number;
+  pilotDistanceM: number;
+  pilotAzimuthDeg: number;
+  pilotRelMeters: { x: number; z: number };
+  packetRateHz: number;
+  crcValidPct: number;
+  requiredSnrDb: number;
+}
 
 export interface RFSensorTelemetry {
   maxRangeM: number;
@@ -44,6 +79,7 @@ export interface RFSensorTelemetry {
   snrMarginDb: number;
   isNLOS: boolean;
   status: RFDetectionStatus;
+  remoteId: RemoteIdTelemetry;
 }
 
 /* ---------- Subsystem 2: AESA Radar ---------- */

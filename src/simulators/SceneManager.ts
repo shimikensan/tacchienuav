@@ -188,6 +188,8 @@ export class SceneManager {
   // Diagnostic & Tactical Lines
   private dfBearingLine!: THREE.Line;
   private pilotLinkLine!: THREE.Line;
+  private remoteIdPilotLine!: THREE.Line;
+  private remoteIdPilotRing!: THREE.Mesh;
   private cyberCommandLine!: THREE.Line;
   private spoofGuideLine!: THREE.Line;
 
@@ -863,6 +865,29 @@ export class SceneManager {
     this.pilotLinkLine.visible = false;
     this.scene.add(this.pilotLinkLine);
 
+    // Remote ID Decoded Pilot Locator Line (RF Sensor -> Decoded Pilot GPS) & Ground Lock Ring
+    this.remoteIdPilotLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+      new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.9 })
+    );
+    this.remoteIdPilotLine.visible = false;
+    this.scene.add(this.remoteIdPilotLine);
+
+    this.remoteIdPilotRing = new THREE.Mesh(
+      new THREE.RingGeometry(1.15, 1.65, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      })
+    );
+    this.remoteIdPilotRing.rotation.x = -Math.PI / 2;
+    this.remoteIdPilotRing.position.y = 0.12;
+    this.remoteIdPilotRing.visible = false;
+    this.scene.add(this.remoteIdPilotRing);
+
     // NLOS Occlusion Ray + Building Hit Marker
     this.nlosRayLine = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
@@ -973,7 +998,11 @@ export class SceneManager {
 
     this.rfSensorRig.group.visible = isRF;
     this.rfDomeGroup.visible = isRF;
-    if (!isRF) this.dfBearingLine.visible = false;
+    if (!isRF) {
+      this.dfBearingLine.visible = false;
+      this.remoteIdPilotLine.visible = false;
+      this.remoteIdPilotRing.visible = false;
+    }
 
     this.aesaRadarRig.group.visible = isAESA;
     this.aesaDomeGroup.visible = isAESA;
@@ -989,8 +1018,13 @@ export class SceneManager {
     if (!isEOIR) this.eoIrLrfLine.visible = false;
 
     this.rfJammerRig.group.visible = isJammer;
-    this.pilotStationGroup.visible = isJammer;
-    this.pilotLinkLine.visible = isJammer;
+    if (isJammer) {
+      this.pilotStationGroup.visible = true;
+      this.pilotLinkLine.visible = true;
+    } else if (!isRF) {
+      this.pilotStationGroup.visible = false;
+      this.pilotLinkLine.visible = false;
+    }
     this.jammerDomeGroup.visible = isJammer && cfg.rfJammer.antennaType === 'omni';
     this.jammerDirBeamPivot.visible = isJammer && cfg.rfJammer.antennaType === 'directional';
 
@@ -1155,8 +1189,10 @@ export class SceneManager {
     const jamMetrics = getRFJammerMetrics(cfg.rfJammer);
     const jamRangeU = jamMetrics.effectiveRangeM * UNITS_PER_METER;
 
-    // Position Pilot Station at fixed tactical azimuth (225° SW) at pilotDistanceM
-    const pilotXZ = azimuthToXZ(225, cfg.rfJammer.pilotDistanceM * UNITS_PER_METER);
+    // Position Pilot Station smoothly (RF Sensor Remote ID target position vs Jammer tactical SW station)
+    const pilotAz = isRF ? cfg.rfSensor.pilotAzimuthDeg : 225;
+    const pilotDistM = isRF ? cfg.rfSensor.pilotDistanceM : cfg.rfJammer.pilotDistanceM;
+    const pilotXZ = azimuthToXZ(pilotAz, pilotDistM * UNITS_PER_METER);
     gsap.to(this.pilotStationGroup.position, {
       x: pilotXZ.x,
       z: pilotXZ.z,
@@ -1482,7 +1518,26 @@ export class SceneManager {
       z: this.uavPosU.z * METERS_PER_UNIT,
     };
 
-    const rfTelem = computeRFSensorPhysics(cfg.rfSensor, uavPosMeters, losCheck.isNLOS);
+    const rawUavSpeedMs =
+      (this.uavPosU.distanceTo(this.uavPrevPosU) * METERS_PER_UNIT) / Math.max(0.001, dt);
+    const uavSpeedMs = Math.min(35, rawUavSpeedMs);
+    const velDx = this.uavPosU.x - this.uavPrevPosU.x;
+    const velDz = this.uavPosU.z - this.uavPrevPosU.z;
+    const uavHeadingDeg =
+      Math.hypot(velDx, velDz) > 0.0005
+        ? xzToAzimuthDeg(velDx, velDz)
+        : normalizeAngleDeg(uavAzNowDeg + 90);
+
+    const rfTelem = computeRFSensorPhysics(
+      cfg.rfSensor,
+      uavPosMeters,
+      losCheck.isNLOS,
+      pilotPosMeters,
+      cfg.coords,
+      uavSpeedMs,
+      uavHeadingDeg,
+      cfg.eoIr.targetUavType
+    );
     const eoIrTelem = computeEOIRPhysics(
       cfg.eoIr,
       uavPosMeters,
@@ -1520,12 +1575,10 @@ export class SceneManager {
     }
 
     const scanAzimuthDeg = normalizeAngleDeg(this.elapsedSec * 140);
-    const uavSpeedMs =
-      (this.uavPosU.distanceTo(this.uavPrevPosU) * METERS_PER_UNIT) / Math.max(0.001, dt);
     const aesaTelem = computeAESARadarPhysics(
       cfg.aesaRadar,
       uavPosMeters,
-      Math.min(35, uavSpeedMs),
+      uavSpeedMs,
       losCheck.isNLOS,
       scanAzimuthDeg,
       birdBlips
@@ -1723,15 +1776,49 @@ export class SceneManager {
       this.nlosHitMarker.visible = false;
     }
 
-    // Subsystem 1: RF Sensor DF Bearing Line
-    if (cfg.subsystem === 'rf-sensor' && rfTelem.status === 'DETECTED') {
-      this.dfBearingLine.visible = true;
-      const dfAttr = this.dfBearingLine.geometry.attributes.position as THREE.BufferAttribute;
-      dfAttr.setXYZ(0, 0, 4.65, 0);
-      dfAttr.setXYZ(1, this.uavPosU.x, this.uavPosU.y, this.uavPosU.z);
-      dfAttr.needsUpdate = true;
+    // Subsystem 1: RF Sensor DF Bearing Line + Remote ID Decoded Pilot Geolocation
+    if (cfg.subsystem === 'rf-sensor') {
+      if (rfTelem.status === 'DETECTED') {
+        this.dfBearingLine.visible = true;
+        const dfAttr = this.dfBearingLine.geometry.attributes.position as THREE.BufferAttribute;
+        dfAttr.setXYZ(0, 0, 4.65, 0);
+        dfAttr.setXYZ(1, this.uavPosU.x, this.uavPosU.y, this.uavPosU.z);
+        dfAttr.needsUpdate = true;
+      } else {
+        this.dfBearingLine.visible = false;
+      }
+
+      const ridDecoded = rfTelem.remoteId.status === 'DECODED';
+      this.pilotStationGroup.visible = ridDecoded;
+      this.pilotLinkLine.visible = ridDecoded;
+      this.remoteIdPilotLine.visible = ridDecoded;
+      this.remoteIdPilotRing.visible = ridDecoded;
+
+      if (ridDecoded) {
+        const px = this.pilotStationGroup.position.x;
+        const pz = this.pilotStationGroup.position.z;
+
+        const ridAttr = this.remoteIdPilotLine.geometry.attributes.position as THREE.BufferAttribute;
+        ridAttr.setXYZ(0, 0, 4.65, 0);
+        ridAttr.setXYZ(1, px, 2.2, pz);
+        ridAttr.needsUpdate = true;
+
+        const pAttr = this.pilotLinkLine.geometry.attributes.position as THREE.BufferAttribute;
+        pAttr.setXYZ(0, px, 3.25, pz);
+        pAttr.setXYZ(1, this.uavPosU.x, this.uavPosU.y, this.uavPosU.z);
+        pAttr.needsUpdate = true;
+        const linkMat = this.pilotLinkLine.material as THREE.LineBasicMaterial;
+        linkMat.color.setHex(0x34d399);
+        linkMat.opacity = 0.65;
+
+        const pulse = 1 + 0.22 * Math.sin(this.elapsedSec * 4.5);
+        this.remoteIdPilotRing.position.set(px, 0.12, pz);
+        this.remoteIdPilotRing.scale.set(pulse, pulse, 1);
+      }
     } else {
       this.dfBearingLine.visible = false;
+      this.remoteIdPilotLine.visible = false;
+      this.remoteIdPilotRing.visible = false;
     }
 
     // Subsystem 2: AESA Electronic Pencil Beams + Red Tracking Beam

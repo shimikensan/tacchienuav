@@ -8,8 +8,13 @@ import type {
   RFEnvironment,
   RFJammerParams,
   RFJammerTelemetry,
+  RFScanBand,
   RFSensorParams,
   RFSensorTelemetry,
+  RemoteIdProtocol,
+  RemoteIdStatus,
+  RemoteIdTelemetry,
+  StationCoords,
   TakeoverPhase,
   UAVAICandidate,
   UAVFailSafeState,
@@ -115,10 +120,51 @@ export function getRFSensorDomeMetrics(params: RFSensorParams) {
   };
 }
 
+interface RemoteIdProtocolSpec {
+  label: string;
+  supportedBands: RFScanBand[];
+  requiredSnrDb: number;
+  packetRateHz: number;
+  uasId: string;
+  channelForBand: (band: RFScanBand) => string;
+}
+
+const REMOTE_ID_SPECS: Record<RemoteIdProtocol, RemoteIdProtocolSpec> = {
+  dji_droneid: {
+    label: 'DJI DroneID (OcuSync)',
+    supportedBands: ['2400', '5800'],
+    requiredSnrDb: 3.5,
+    packetRateHz: 3.0,
+    uasId: '1581F5FKD234A0081',
+    channelForBand: (band) => (band === '5800' ? 'OcuSync 5.8G · 5785 MHz' : 'OcuSync 2.4G · 2437 MHz'),
+  },
+  wifi_nan: {
+    label: 'ASTM F3411 (Wi-Fi NAN)',
+    supportedBands: ['2400', '5800'],
+    requiredSnrDb: 5.0,
+    packetRateHz: 1.0,
+    uasId: '1789A-ASTM-4F92B',
+    channelForBand: (band) => (band === '5800' ? 'Wi-Fi NAN Ch 149 · 5745 MHz' : 'Wi-Fi NAN Ch 6 · 2437 MHz'),
+  },
+  ble5_lr: {
+    label: 'ASTM F3411 (BLE 5 LR)',
+    supportedBands: ['2400'],
+    requiredSnrDb: 1.5,
+    packetRateHz: 1.0,
+    uasId: 'BLE5-RID-8C31E',
+    channelForBand: () => 'BLE5 Coded PHY · 2426 MHz',
+  },
+};
+
 export function computeRFSensorPhysics(
   params: RFSensorParams,
   uavPosMeters: { x: number; y: number; z: number },
-  isNLOS: boolean
+  isNLOS: boolean,
+  pilotPosMeters: { x: number; z: number } = { x: -320, z: 460 },
+  stationCoords: StationCoords = { lat: 21.0369, lng: 105.8347 },
+  uavSpeedMs = 12,
+  uavHeadingDeg = 90,
+  uavType: UAVTargetType = 'dji_matrice'
 ): RFSensorTelemetry {
   const metrics = getRFSensorDomeMetrics(params);
   const horizDistM = Math.hypot(uavPosMeters.x, uavPosMeters.z);
@@ -167,6 +213,69 @@ export function computeRFSensorPhysics(
     status = 'OUT_OF_RANGE';
   }
 
+  // Remote ID Broadcast Packet Demodulation (UAV GPS + Operator/Pilot GPS)
+  const ridSpec = REMOTE_ID_SPECS[params.remoteIdProtocol] ?? REMOTE_ID_SPECS.dji_droneid;
+  const bandCompatible = ridSpec.supportedBands.includes(params.scanBandMHz);
+
+  let ridStatus: RemoteIdStatus = 'DISABLED';
+  if (params.remoteIdEnabled) {
+    if (!bandCompatible) {
+      ridStatus = 'BAND_MISMATCH';
+    } else if (status !== 'DETECTED') {
+      ridStatus = 'NO_SIGNAL';
+    } else if (snrMarginDb < ridSpec.requiredSnrDb) {
+      ridStatus = 'WEAK_SIGNAL';
+    } else {
+      ridStatus = 'DECODED';
+    }
+  }
+
+  const [uavLat, uavLng] = metersOffsetToLatLng(
+    stationCoords.lat,
+    stationCoords.lng,
+    uavPosMeters.x,
+    uavPosMeters.z
+  );
+  const [pilotLat, pilotLng] = metersOffsetToLatLng(
+    stationCoords.lat,
+    stationCoords.lng,
+    pilotPosMeters.x,
+    pilotPosMeters.z
+  );
+  const pilotDistanceM = Math.hypot(pilotPosMeters.x, pilotPosMeters.z);
+  const pilotAzimuthDeg = xzToAzimuthDeg(pilotPosMeters.x, pilotPosMeters.z);
+
+  const snrAboveReq = Math.max(0, snrMarginDb - ridSpec.requiredSnrDb);
+  const crcValidPct =
+    ridStatus === 'DECODED'
+      ? Math.min(99.9, Math.max(84.5, 84.5 + (1 - Math.exp(-snrAboveReq / 9)) * 15.4))
+      : 0;
+
+  const uavModel = UAV_TARGET_SPECS[uavType]?.label ?? 'DJI Matrice RTK';
+
+  const remoteId: RemoteIdTelemetry = {
+    enabled: params.remoteIdEnabled,
+    protocol: params.remoteIdProtocol,
+    protocolLabel: ridSpec.label,
+    channelLabel: ridSpec.channelForBand(params.scanBandMHz),
+    status: ridStatus,
+    uasId: ridSpec.uasId,
+    uavModel,
+    uavLat,
+    uavLng,
+    uavAltM: uavPosMeters.y,
+    uavSpeedMs,
+    uavHeadingDeg: normalizeAngleDeg(uavHeadingDeg),
+    pilotLat,
+    pilotLng,
+    pilotDistanceM,
+    pilotAzimuthDeg,
+    pilotRelMeters: pilotPosMeters,
+    packetRateHz: ridStatus === 'DECODED' ? ridSpec.packetRateHz : 0,
+    crcValidPct,
+    requiredSnrDb: ridSpec.requiredSnrDb,
+  };
+
   return {
     maxRangeM: metrics.maxRangeM,
     verticalBeamwidthDeg: metrics.verticalBeamwidthDeg,
@@ -181,6 +290,7 @@ export function computeRFSensorPhysics(
     snrMarginDb,
     isNLOS,
     status,
+    remoteId,
   };
 }
 
@@ -223,7 +333,7 @@ export function getAESARadarDomeMetrics(params: AESARadarParams) {
     (ptRatio * gLinRatio * gLinRatio * Math.pow(lambdaRatio, 0.75) * rcsRatio) / weatherLinLoss,
     0.25
   );
-  const maxRangeM = Math.max(180, Math.min(2200, 1080 * rFactor));
+  const maxRangeM = Math.max(180, Math.min(2800, 1080 * rFactor));
   const coneOfSilenceHalfAngleDeg = Math.max(5, 90 - params.maxElevationDeg);
 
   return {
@@ -567,6 +677,12 @@ const WAVEFORM_GAIN_DB = {
 };
 
 const JAMMING_JS_THRESHOLD_DB = 3.0;
+// Realistic C-UAS electronic warfare margin loss: FHSS/OFDM spread-spectrum processing gain (~16 dB)
+// + polarization mismatch & RF feeder/insertion losses (~6 dB)
+const JAMMER_SPREAD_SPECTRUM_LOSS_DB = 22.0;
+const SPOOF_THRESHOLD_DB = 2.0;
+const SPOOF_REF_RANGE_M = 360;
+const SPOOF_PATH_LOSS_DIVISOR = 26;
 
 export function getRFJammerMetrics(params: RFJammerParams) {
   const jammerPowerDbm = 10 * Math.log10(Math.max(1, params.txPowerW) * 1000);
@@ -577,13 +693,22 @@ export function getRFJammerMetrics(params: RFJammerParams) {
   let effectiveRangeM = 750;
   if (params.countermeasureMode === 'jamming') {
     const advantageDb =
-      jammerPowerDbm + antennaPeakGainDbi + waveformGainDb - pilotEirpDbm - JAMMING_JS_THRESHOLD_DB;
+      jammerPowerDbm +
+      antennaPeakGainDbi +
+      waveformGainDb -
+      JAMMER_SPREAD_SPECTRUM_LOSS_DB -
+      pilotEirpDbm -
+      JAMMING_JS_THRESHOLD_DB;
     const rawRangeM = params.pilotDistanceM * Math.pow(10, advantageDb / 20);
-    effectiveRangeM = Math.max(140, Math.min(2000, rawRangeM));
+    effectiveRangeM = Math.max(120, Math.min(3000, rawRangeM));
   } else if (params.countermeasureMode === 'gnss_spoofing') {
-    // GNSS Spoofing requires only low/medium power because true GNSS satellite signal is -130 dBm at ground
-    const spoofScale = Math.pow(10, (params.spoofPowerAdvantageDb + antennaPeakGainDbi - 10) / 28);
-    effectiveRangeM = Math.max(320, Math.min(2100, 680 * spoofScale));
+    // GNSS Spoofing range synchronized with spoofMarginDb >= SPOOF_THRESHOLD_DB
+    const spoofAntOffsetDb = params.antennaType === 'directional' ? 0 : -6;
+    const spoofMarginAboveThresh =
+      params.spoofPowerAdvantageDb + spoofAntOffsetDb - SPOOF_THRESHOLD_DB;
+    const rawSpoofRangeM =
+      SPOOF_REF_RANGE_M * Math.pow(10, spoofMarginAboveThresh / SPOOF_PATH_LOSS_DIVISOR);
+    effectiveRangeM = Math.max(160, Math.min(2800, rawSpoofRangeM));
   } else {
     // Protocol Cyber Takeover (SDR packet injection): depends on link margin and directional gain
     const protoFactor =
@@ -594,7 +719,7 @@ export function getRFJammerMetrics(params: RFJammerParams) {
           : 0.85;
     const txFactor = Math.sqrt(params.txPowerW / 40);
     const antFactor = params.antennaType === 'directional' ? 1.35 : 0.82;
-    effectiveRangeM = Math.max(260, Math.min(1800, 680 * protoFactor * txFactor * antFactor));
+    effectiveRangeM = Math.max(200, Math.min(2400, 680 * protoFactor * txFactor * antFactor));
   }
 
   return {
@@ -654,6 +779,7 @@ export function computeRFJammerPhysics(
     ? metrics.jammerPowerDbm +
       effectiveJammerGainDbi +
       metrics.waveformGainDb -
+      JAMMER_SPREAD_SPECTRUM_LOSS_DB -
       fsplJammerUav -
       nlosPenaltyDb
     : -135;
@@ -663,15 +789,19 @@ export function computeRFJammerPhysics(
   // Safe Zone coordinates in local meters
   const safeZoneRelMeters = azimuthToXZ(params.safeZoneAzimuthDeg, params.safeZoneDistanceM);
 
-  // GNSS Spoofing Margin over true satellite signal (-130 dBm):
-  // Drops with distance & -18 dB NLOS penalty & off-axis directional lobe
-  const distLossSpoof = 20 * Math.log10(Math.max(100, jammerToUavDistanceM) / 450);
+  // GNSS Spoofing Margin over true satellite signal (-130 dBm), synchronized with effectiveRangeM:
+  // Drops with distance, antenna type offset, -18 dB NLOS penalty, and off-axis directional lobe
+  const spoofAntOffsetDb = params.antennaType === 'directional' ? 0 : -6;
+  const distLossSpoof =
+    SPOOF_PATH_LOSS_DIVISOR * Math.log10(Math.max(40, jammerToUavDistanceM) / SPOOF_REF_RANGE_M);
   const offAxisPenalty = isAimedAtUav ? 0 : 18;
   const spoofMarginDb = params.txEnabled
-    ? params.spoofPowerAdvantageDb - distLossSpoof - nlosPenaltyDb - offAxisPenalty
+    ? params.spoofPowerAdvantageDb + spoofAntOffsetDb - distLossSpoof - nlosPenaltyDb - offAxisPenalty
     : -30;
   const spoofLocked =
-    params.countermeasureMode === 'gnss_spoofing' && params.txEnabled && spoofMarginDb >= 2.0;
+    params.countermeasureMode === 'gnss_spoofing' &&
+    params.txEnabled &&
+    spoofMarginDb >= SPOOF_THRESHOLD_DB;
 
   // Protocol Takeover eligibility & phase
   const inTakeoverRange =
