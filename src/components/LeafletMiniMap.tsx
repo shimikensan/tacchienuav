@@ -29,8 +29,8 @@ interface LeafletMiniMapProps {
 
 const TILE_CONFIG: Record<MapLayerType, { url: string; attribution: string; label: string }> = {
   dark: {
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri Dark Gray',
     label: 'Tối',
   },
   satellite: {
@@ -349,14 +349,14 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
   return (
     <section
       aria-label="Bản đồ chiến thuật 2D"
-      className="fixed bottom-3 left-3 z-20 w-[308px] rounded-lg border border-slate-700/85 bg-slate-900/85 backdrop-blur-md shadow-2xl overflow-hidden transition-all"
+      className="fixed bottom-3 left-3 z-20 w-[336px] rounded-lg border border-slate-700/85 bg-slate-900/85 backdrop-blur-md shadow-2xl overflow-hidden transition-all"
     >
       {/* Header Bar */}
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-700/80 bg-slate-950/60">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
           <MapIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span className="text-xs font-semibold tracking-wide text-slate-100 whitespace-nowrap">
-            Bản đồ Tác chiến 2D
+          <span className="text-xs font-semibold tracking-wide text-slate-100 truncate">
+            Bản đồ 2D
           </span>
         </div>
 
@@ -366,7 +366,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
               key={layer}
               type="button"
               onClick={() => onChangeMapLayer(layer)}
-              className={`px-1.5 py-0.5 text-[10px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-1.5 py-0.5 text-[10px] font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 mapLayer === layer
                   ? 'bg-sky-500/25 text-sky-300 border border-sky-400/50'
                   : 'text-slate-400 hover:text-slate-200 border border-transparent'
@@ -379,7 +379,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
             type="button"
             onClick={() => setCollapsed((v) => !v)}
             aria-label={collapsed ? 'Mở rộng bản đồ' : 'Thu gọn bản đồ'}
-            className="ml-1 p-1 text-slate-400 hover:text-slate-100 rounded transition-colors cursor-pointer"
+            className="ml-0.5 p-1 text-slate-400 hover:text-slate-100 rounded transition-colors shrink-0 cursor-pointer"
           >
             {collapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>

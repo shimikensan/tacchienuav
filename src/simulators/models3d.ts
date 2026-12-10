@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { UAVTargetType } from '../types/cuas';
 
 /* ============================================================================
  * PROCEDURAL CANVAS TEXTURES (ZERO EXTERNAL FILE DEPENDENCIES)
@@ -189,29 +190,160 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
  * PARAMETRIC 3D COVERAGE DOME / SECTOR GEOMETRY WITH CONE OF SILENCE
  * ============================================================================ */
 
+function mergePositionGeometries(geometries: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalIndices = 0;
+
+  for (const g of geometries) {
+    const pos = g.getAttribute('position');
+    totalVerts += pos.count;
+    totalIndices += g.index ? g.index.count : pos.count;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const indices = new Uint32Array(totalIndices);
+
+  let vertOffset = 0;
+  let idxOffset = 0;
+
+  for (const g of geometries) {
+    const pos = g.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) {
+      const dst = (vertOffset + i) * 3;
+      positions[dst] = pos.getX(i);
+      positions[dst + 1] = pos.getY(i);
+      positions[dst + 2] = pos.getZ(i);
+    }
+
+    if (g.index) {
+      const srcIdx = g.index;
+      for (let i = 0; i < srcIdx.count; i++) {
+        indices[idxOffset + i] = srcIdx.getX(i) + vertOffset;
+      }
+      idxOffset += srcIdx.count;
+    } else {
+      for (let i = 0; i < pos.count; i++) {
+        indices[idxOffset + i] = vertOffset + i;
+      }
+      idxOffset += pos.count;
+    }
+
+    vertOffset += pos.count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeVertexNormals();
+  return merged;
+}
+
+function buildSectorRadialWallGeometry(
+  phiEdge: number,
+  flattenY: number,
+  radialSegs: number,
+  thetaSegs: number,
+  flipWinding: boolean
+): THREE.BufferGeometry {
+  const cosPhi = Math.cos(phiEdge);
+  const sinPhi = Math.sin(phiEdge);
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  for (let ri = 0; ri <= radialSegs; ri++) {
+    const r = ri / radialSegs;
+    for (let ti = 0; ti <= thetaSegs; ti++) {
+      const theta = (ti / thetaSegs) * (Math.PI / 2);
+      const sinT = Math.sin(theta);
+      const cosT = Math.cos(theta);
+      positions.push(
+        -r * cosPhi * sinT,
+        r * cosT * flattenY,
+        r * sinPhi * sinT
+      );
+    }
+  }
+
+  const stride = thetaSegs + 1;
+  for (let ri = 0; ri < radialSegs; ri++) {
+    for (let ti = 0; ti < thetaSegs; ti++) {
+      const a = ri * stride + ti;
+      const b = (ri + 1) * stride + ti;
+      const c = (ri + 1) * stride + (ti + 1);
+      const d = ri * stride + (ti + 1);
+      if (flipWinding) {
+        indices.push(a, c, b, a, d, c);
+      } else {
+        indices.push(a, b, c, a, c, d);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+function buildSectorBaseFloorGeometry(
+  phiStart: number,
+  phiSpanRad: number,
+  radialSegs: number,
+  phiSegs: number
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  for (let ri = 0; ri <= radialSegs; ri++) {
+    const r = ri / radialSegs;
+    for (let pi = 0; pi <= phiSegs; pi++) {
+      const phi = phiStart + (pi / phiSegs) * phiSpanRad;
+      positions.push(-r * Math.cos(phi), 0, r * Math.sin(phi));
+    }
+  }
+
+  const stride = phiSegs + 1;
+  for (let ri = 0; ri < radialSegs; ri++) {
+    for (let pi = 0; pi < phiSegs; pi++) {
+      const a = ri * stride + pi;
+      const b = (ri + 1) * stride + pi;
+      const c = (ri + 1) * stride + (pi + 1);
+      const d = ri * stride + (pi + 1);
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
 /**
- * Creates a smooth hemisphere or sector dome with an explicit open Cone of Silence
- * cutout at the zenith (thetaStart = coneHalfAngleRad).
+ * Creates a smooth, completely enclosed hemisphere or volumetric sector radiation lobe
+ * with meshed radial side walls and base floor when azimuthSpanDeg < 360°.
  * Unit radius = 1.0 so GSAP can smoothly animate scale.x / scale.y / scale.z.
  */
 export function createCoverageDomeGeometry(
-  coneHalfAngleDeg: number,
+  _coneHalfAngleDeg: number,
   azimuthSpanDeg: number,
   verticalFlattenRatio: number
 ): THREE.BufferGeometry {
-  const coneRad = THREE.MathUtils.degToRad(Math.max(4, Math.min(72, coneHalfAngleDeg)));
+  const isFull360 = azimuthSpanDeg >= 359;
   const phiSpanRad = THREE.MathUtils.degToRad(Math.max(15, Math.min(360, azimuthSpanDeg)));
   // Center sector along -Z (North = 0° azimuth in Three.js)
   // In SphereGeometry: x = -R*cos(phi)*sin(theta), z = R*sin(phi)*sin(theta)
   // For -Z direction: sin(phi) = -1, cos(phi) = 0 => phi = 1.5 * PI
-  const phiStart = azimuthSpanDeg >= 359 ? 0 : Math.PI * 1.5 - phiSpanRad / 2;
-  const thetaStart = coneRad;
-  const thetaLength = Math.max(0.08, Math.PI / 2 - coneRad);
+  const phiStart = isFull360 ? 0 : Math.PI * 1.5 - phiSpanRad / 2;
+  const thetaStart = 0;
+  const thetaLength = Math.PI / 2;
+  const flattenY = Math.max(0.28, Math.min(1.0, verticalFlattenRatio));
 
-  const widthSegs = azimuthSpanDeg >= 359 ? 56 : 32;
+  const widthSegs = isFull360 ? 56 : 28;
   const heightSegs = 24;
 
-  const geo = new THREE.SphereGeometry(
+  const shellGeo = new THREE.SphereGeometry(
     1,
     widthSegs,
     heightSegs,
@@ -222,11 +354,28 @@ export function createCoverageDomeGeometry(
   );
 
   // Flatten vertical profile slightly when antenna gain compresses elevation lobe
-  if (verticalFlattenRatio !== 1) {
-    geo.scale(1, Math.max(0.28, Math.min(1.0, verticalFlattenRatio)), 1);
+  if (flattenY !== 1) {
+    shellGeo.scale(1, flattenY, 1);
   }
-  geo.computeVertexNormals();
-  return geo;
+
+  if (isFull360) {
+    shellGeo.computeVertexNormals();
+    return shellGeo;
+  }
+
+  // Enclose both radial side walls + base floor with crisp wireframe mesh grid
+  const radialSegs = 12;
+  const wallLeft = buildSectorRadialWallGeometry(phiStart, flattenY, radialSegs, 18, false);
+  const wallRight = buildSectorRadialWallGeometry(
+    phiStart + phiSpanRad,
+    flattenY,
+    radialSegs,
+    18,
+    true
+  );
+  const baseFloor = buildSectorBaseFloorGeometry(phiStart, phiSpanRad, radialSegs, widthSegs);
+
+  return mergePositionGeometries([shellGeo, wallLeft, wallRight, baseFloor]);
 }
 
 /**
@@ -695,7 +844,9 @@ export function buildPilotStationModel(): THREE.Group {
 
 export interface UAVModelRig {
   group: THREE.Group;
+  variants: Record<UAVTargetType, THREE.Group>;
   rotors: THREE.Mesh[];
+  pusherProps: THREE.Mesh[];
   beaconMat: THREE.MeshStandardMaterial;
 }
 
@@ -707,10 +858,30 @@ export function buildUAVModel(): UAVModelRig {
     roughness: 0.35,
     metalness: 0.75,
   });
+  const matDarkMatte = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.52,
+    metalness: 0.45,
+  });
   const matShell = new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
     roughness: 0.3,
     metalness: 0.25,
+  });
+  const matMiniGray = new THREE.MeshStandardMaterial({
+    color: 0xcbd5e1,
+    roughness: 0.38,
+    metalness: 0.18,
+  });
+  const matAccentRed = new THREE.MeshStandardMaterial({
+    color: 0xef4444,
+    roughness: 0.35,
+    metalness: 0.3,
+  });
+  const matFixedWing = new THREE.MeshStandardMaterial({
+    color: 0x94a3b8,
+    roughness: 0.36,
+    metalness: 0.35,
   });
   const matRotor = new THREE.MeshStandardMaterial({
     color: 0x94a3b8,
@@ -728,50 +899,232 @@ export function buildUAVModel(): UAVModelRig {
     metalness: 0.1,
   });
 
-  // Central quadcopter fuselage
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.34, 1.15), matShell);
-  group.add(body);
-
-  // Underbelly EO/IR camera gimbal pod
-  const gimbal = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 12), matCarbon);
-  gimbal.position.set(0, -0.24, -0.25);
-  group.add(gimbal);
-
-  // Status beacon dome on top
-  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 12), beaconMat);
-  beacon.position.set(0, 0.24, 0);
-  group.add(beacon);
-
-  // 4 Diagonal arms + motor pods + spinning rotors
   const rotors: THREE.Mesh[] = [];
-  const armAngles = [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4];
+  const pusherProps: THREE.Mesh[] = [];
 
-  for (const angle of armAngles) {
+  const addRotorAssembly = (
+    parent: THREE.Group,
+    x: number,
+    y: number,
+    z: number,
+    bladeLen: number,
+    ringInner: number,
+    ringOuter: number
+  ) => {
+    const motor = new THREE.Mesh(
+      new THREE.CylinderGeometry(bladeLen * 0.12, bladeLen * 0.14, 0.2, 10),
+      matCarbon
+    );
+    motor.position.set(x, y, z);
+    parent.add(motor);
+
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(bladeLen, 0.025, bladeLen * 0.1), matRotor);
+    blade.position.set(x, y + 0.13, z);
+    parent.add(blade);
+    rotors.push(blade);
+
+    const rotorRing = new THREE.Mesh(new THREE.RingGeometry(ringInner, ringOuter, 20), matRotor);
+    rotorRing.rotation.x = -Math.PI / 2;
+    rotorRing.position.set(x, y + 0.13, z);
+    parent.add(rotorRing);
+  };
+
+  /* ----- Variant 1: Tactical Quadcopter FPV ----- */
+  const quadGroup = new THREE.Group();
+  const qBody = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.34, 1.15), matShell);
+  quadGroup.add(qBody);
+  const qGimbal = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 12), matCarbon);
+  qGimbal.position.set(0, -0.24, -0.25);
+  quadGroup.add(qGimbal);
+  const qBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 12), beaconMat);
+  qBeacon.position.set(0, 0.24, 0);
+  quadGroup.add(qBeacon);
+
+  const armAngles4 = [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4];
+  for (const angle of armAngles4) {
     const dx = Math.cos(angle) * 1.15;
     const dz = Math.sin(angle) * 1.15;
-
     const arm = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.1, 0.14), matCarbon);
     arm.position.set(dx * 0.5, 0.02, dz * 0.5);
     arm.rotation.y = -angle;
-    group.add(arm);
-
-    const motor = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.24, 10), matCarbon);
-    motor.position.set(dx, 0.08, dz);
-    group.add(motor);
-
-    // Spinning rotor blade pair + translucent disc
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.025, 0.11), matRotor);
-    blade.position.set(dx, 0.22, dz);
-    group.add(blade);
-    rotors.push(blade);
-
-    const rotorRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.54, 20), matRotor);
-    rotorRing.rotation.x = -Math.PI / 2;
-    rotorRing.position.set(dx, 0.22, dz);
-    group.add(rotorRing);
+    quadGroup.add(arm);
+    addRotorAssembly(quadGroup, dx, 0.08, dz, 1.05, 0.46, 0.54);
   }
+  group.add(quadGroup);
 
-  return { group, rotors, beaconMat };
+  /* ----- Variant 2: DJI Mini Series (Ultra-Compact Micro Folding Quad) ----- */
+  const miniGroup = new THREE.Group();
+  const miniBody = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.24, 0.88), matMiniGray);
+  miniGroup.add(miniBody);
+  const miniNoseCam = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 10), matDarkMatte);
+  miniNoseCam.position.set(0, -0.02, -0.46);
+  miniGroup.add(miniNoseCam);
+  const miniBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 10), beaconMat);
+  miniBeacon.position.set(0, 0.16, 0.05);
+  miniGroup.add(miniBeacon);
+  for (const angle of armAngles4) {
+    const dx = Math.cos(angle) * 0.78;
+    const dz = Math.sin(angle) * 0.78;
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.06, 0.08), matMiniGray);
+    arm.position.set(dx * 0.52, 0.0, dz * 0.52);
+    arm.rotation.y = -angle;
+    miniGroup.add(arm);
+    addRotorAssembly(miniGroup, dx, 0.04, dz, 0.68, 0.28, 0.34);
+  }
+  miniGroup.visible = false;
+  group.add(miniGroup);
+
+  /* ----- Variant 3: DJI Matrice RTK (Industrial Enterprise Quad + Landing Skids) ----- */
+  const matriceGroup = new THREE.Group();
+  const mCore = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.44, 1.38), matDarkMatte);
+  matriceGroup.add(mCore);
+  const mBattLeft = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.65), matCarbon);
+  mBattLeft.position.set(-0.34, 0.08, 0.62);
+  matriceGroup.add(mBattLeft);
+  const mBattRight = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.65), matCarbon);
+  mBattRight.position.set(0.34, 0.08, 0.62);
+  matriceGroup.add(mBattRight);
+  // Dual RTK GPS Mushroom Antennas on top
+  for (const sx of [-0.42, 0.42]) {
+    const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.36, 8), matCarbon);
+    stalk.position.set(sx, 0.38, -0.15);
+    matriceGroup.add(stalk);
+    const puck = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.08, 12), matShell);
+    puck.position.set(sx, 0.58, -0.15);
+    matriceGroup.add(puck);
+  }
+  // Underbelly Zenmuse H20T EO/IR Payload Pod
+  const mPod = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.38, 0.46), matCarbon);
+  mPod.position.set(0, -0.46, -0.25);
+  matriceGroup.add(mPod);
+  // Enterprise Carbon Landing Skids
+  for (const sx of [-0.68, 0.68]) {
+    const leg1 = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.95, 8), matCarbon);
+    leg1.position.set(sx, -0.52, -0.3);
+    leg1.rotation.z = sx > 0 ? -0.18 : 0.18;
+    matriceGroup.add(leg1);
+    const leg2 = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.95, 8), matCarbon);
+    leg2.position.set(sx, -0.52, 0.32);
+    leg2.rotation.z = sx > 0 ? -0.18 : 0.18;
+    matriceGroup.add(leg2);
+    const skid = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.55, 8), matCarbon);
+    skid.rotation.x = Math.PI / 2;
+    skid.position.set(sx * 1.12, -0.96, 0);
+    matriceGroup.add(skid);
+  }
+  const mBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 12), beaconMat);
+  mBeacon.position.set(0, 0.32, 0.25);
+  matriceGroup.add(mBeacon);
+  for (const angle of armAngles4) {
+    const dx = Math.cos(angle) * 1.65;
+    const dz = Math.sin(angle) * 1.65;
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.075, 2.05, 8), matCarbon);
+    arm.rotation.z = Math.PI / 2;
+    arm.rotation.y = -angle;
+    arm.position.set(dx * 0.5, 0.08, dz * 0.5);
+    matriceGroup.add(arm);
+    // Red enterprise accent ring on front arms
+    if (dz < 0) {
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.16, 8), matAccentRed);
+      collar.rotation.z = Math.PI / 2;
+      collar.rotation.y = -angle;
+      collar.position.set(dx * 0.82, 0.08, dz * 0.82);
+      matriceGroup.add(collar);
+    }
+    addRotorAssembly(matriceGroup, dx, 0.14, dz, 1.45, 0.64, 0.74);
+  }
+  matriceGroup.visible = false;
+  group.add(matriceGroup);
+
+  /* ----- Variant 4: Fixed-Wing Reconnaissance / Loitering UAV ----- */
+  const fixedGroup = new THREE.Group();
+  // Aerodynamic fuselage aligned along -Z (nose at -Z, pusher prop at +Z)
+  const fBody = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 2.45, 12), matFixedWing);
+  fBody.rotation.x = Math.PI / 2;
+  fixedGroup.add(fBody);
+  const fNose = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.65, 12), matCarbon);
+  fNose.rotation.x = -Math.PI / 2;
+  fNose.position.set(0, 0, -1.55);
+  fixedGroup.add(fNose);
+  // Swept Main Wings
+  const leftWing = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.07, 0.58), matShell);
+  leftWing.position.set(-1.02, 0.04, -0.05);
+  leftWing.rotation.y = -0.18;
+  fixedGroup.add(leftWing);
+  const rightWing = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.07, 0.58), matShell);
+  rightWing.position.set(1.02, 0.04, -0.05);
+  rightWing.rotation.y = 0.18;
+  fixedGroup.add(rightWing);
+  // Wingtip winglets
+  for (const sx of [-2.02, 2.02]) {
+    const winglet = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.34, 0.44), matAccentRed);
+    winglet.position.set(sx, 0.18, 0.14);
+    fixedGroup.add(winglet);
+  }
+  // V-Tail stabilizers at rear (+Z)
+  const vTailL = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.06, 0.34), matFixedWing);
+  vTailL.position.set(-0.32, 0.24, 1.05);
+  vTailL.rotation.z = -0.58;
+  fixedGroup.add(vTailL);
+  const vTailR = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.06, 0.34), matFixedWing);
+  vTailR.position.set(0.32, 0.24, 1.05);
+  vTailR.rotation.z = 0.58;
+  fixedGroup.add(vTailR);
+  // Underbelly EO turret
+  const fTurret = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 10), matDarkMatte);
+  fTurret.position.set(0, -0.22, -0.75);
+  fixedGroup.add(fTurret);
+  const fBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 10), beaconMat);
+  fBeacon.position.set(0, 0.24, -0.35);
+  fixedGroup.add(fBeacon);
+  // Rear Pusher Propeller (spins around Z)
+  const pusherProp = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.1, 0.03), matRotor);
+  pusherProp.position.set(0, 0, 1.32);
+  fixedGroup.add(pusherProp);
+  pusherProps.push(pusherProp);
+  fixedGroup.visible = false;
+  group.add(fixedGroup);
+
+  /* ----- Variant 5: Heavy-Lift 6-Rotor Hexacopter ----- */
+  const hexaGroup = new THREE.Group();
+  const hDeck = new THREE.Mesh(new THREE.CylinderGeometry(0.82, 0.88, 0.26, 6), matCarbon);
+  hexaGroup.add(hDeck);
+  const hCanopy = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.72, 0.28, 6), matShell);
+  hCanopy.position.y = 0.22;
+  hexaGroup.add(hCanopy);
+  const hPayload = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.52, 12), matDarkMatte);
+  hPayload.position.y = -0.4;
+  hexaGroup.add(hPayload);
+  const hBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.19, 12, 12), beaconMat);
+  hBeacon.position.y = 0.44;
+  hexaGroup.add(hBeacon);
+  for (let i = 0; i < 6; i++) {
+    const angle = (i * Math.PI) / 3;
+    const dx = Math.cos(angle) * 1.62;
+    const dz = Math.sin(angle) * 1.62;
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 1.75, 8), matCarbon);
+    arm.rotation.z = Math.PI / 2;
+    arm.rotation.y = -angle;
+    arm.position.set(dx * 0.52, 0.02, dz * 0.52);
+    hexaGroup.add(arm);
+    addRotorAssembly(hexaGroup, dx, 0.08, dz, 1.18, 0.52, 0.6);
+  }
+  hexaGroup.visible = false;
+  group.add(hexaGroup);
+
+  return {
+    group,
+    variants: {
+      quadcopter: quadGroup,
+      dji_mini: miniGroup,
+      dji_matrice: matriceGroup,
+      fixed_wing: fixedGroup,
+      hexacopter: hexaGroup,
+    },
+    rotors,
+    pusherProps,
+    beaconMat,
+  };
 }
 
 export interface BirdModelRig {

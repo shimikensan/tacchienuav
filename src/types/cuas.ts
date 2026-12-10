@@ -97,14 +97,28 @@ export interface AESARadarTelemetry {
   birds: BirdBlip[];
 }
 
-/* ---------- Subsystem 3: EO/IR Optical & Thermal Camera ---------- */
+/* ---------- Subsystem 3: EO/IR Optical & Thermal Camera (AI Classification) ---------- */
 export type EOIRSensorMode = 'eo' | 'ir_white_hot' | 'ir_ironbow';
 export type EOIRAtmosphere = 'clear' | 'fog' | 'night';
+export type UAVTargetType =
+  | 'dji_mini'
+  | 'dji_matrice'
+  | 'fixed_wing'
+  | 'quadcopter'
+  | 'hexacopter';
+
+export interface UAVAICandidate {
+  type: UAVTargetType;
+  label: string;
+  confidencePct: number;
+}
 
 export interface EOIRCameraParams {
   sensorMode: EOIRSensorMode;
   opticalZoom: number; // 1x - 40x
   atmosphere: EOIRAtmosphere;
+  targetUavType: UAVTargetType;
+  aiClassifierEnabled: boolean;
   autoTrack: boolean;
   manualAzimuthDeg: number;
   manualElevationDeg: number;
@@ -139,6 +153,14 @@ export interface EOIRCameraTelemetry {
   isNLOS: boolean;
   lrfMeasuredM: number | null;
   status: EOIRTrackStatus;
+  // EO/IR AI UAV Recognition Readouts
+  targetUavType: UAVTargetType;
+  aiDetectedClass: string;
+  aiCategory: string;
+  aiConfidencePct: number;
+  aiTopCandidates: UAVAICandidate[];
+  estimatedWingspanM: number;
+  thermalSignatureC: number;
 }
 
 /* ---------- Subsystem 4: Electronic Suppression (Jamming / GNSS Spoofing / Takeover) ---------- */

@@ -1,8 +1,10 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   Camera,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Radar,
   Radio,
@@ -72,7 +74,13 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
   telemetry,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const collapsedRef = useRef(false);
   const stateRef = useRef({ subsystem, rfSensor, aesaRadar, eoIr, rfJammer, telemetry });
+
+  useEffect(() => {
+    collapsedRef.current = collapsed;
+  }, [collapsed]);
 
   useEffect(() => {
     stateRef.current = { subsystem, rfSensor, aesaRadar, eoIr, rfJammer, telemetry };
@@ -84,7 +92,7 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
 
     const draw = (now: number) => {
       const canvas = canvasRef.current;
-      if (canvas) {
+      if (canvas && !collapsedRef.current) {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const rect = canvas.getBoundingClientRect();
         const w = Math.max(260, Math.floor(rect.width));
@@ -148,10 +156,14 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
   return (
     <section
       aria-label="Màn hình phân tích thời gian thực"
-      className="fixed bottom-3 right-3 z-20 w-[416px] max-w-[calc(100vw-340px)] rounded-lg border border-slate-700/85 bg-slate-900/85 backdrop-blur-md shadow-2xl overflow-hidden"
+      className="fixed top-16 left-3 z-20 w-[416px] max-w-[calc(100vw-360px)] rounded-lg border border-slate-700/85 bg-slate-900/85 backdrop-blur-md shadow-2xl overflow-hidden transition-all"
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-700/80 bg-slate-950/60">
+      <div
+        className={`flex items-center justify-between gap-2 px-3 py-2 bg-slate-950/60 ${
+          collapsed ? '' : 'border-b border-slate-700/80'
+        }`}
+      >
         <div className="flex items-center gap-2 min-w-0">
           {subsystem === 'rf-sensor' && <Radio className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
           {subsystem === 'aesa-radar' && <Radar className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
@@ -170,29 +182,41 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
           </span>
         </div>
 
-        <span className="font-mono text-[10px] tabular-nums text-slate-400 whitespace-nowrap shrink-0">
-          {subsystem === 'rf-sensor' && `${rfSensor.scanBandMHz} MHz`}
-          {subsystem === 'aesa-radar' && `${aesaRadar.band}-Band · RCS ${aesaRadar.uavRcsM2.toFixed(3)} m²`}
-          {subsystem === 'eo-ir' &&
-            `${eoIr.opticalZoom}x · FOV ${telemetry ? telemetry.eoIr.horizontalFovDeg.toFixed(1) : '12.0'}°`}
-          {subsystem === 'rf-jammer' &&
-            (rfJammer.txEnabled
-              ? rfJammer.countermeasureMode === 'gnss_spoofing'
-                ? `L1 +${rfJammer.spoofPowerAdvantageDb} dB`
-                : rfJammer.countermeasureMode === 'takeover'
-                  ? `${Math.round(telemetry?.rfJammer.takeoverProgressPct ?? 0)}%`
-                  : `TX ${rfJammer.txPowerW}W`
-              : 'TX STANDBY')}
-        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="font-mono text-[10px] tabular-nums text-slate-400 whitespace-nowrap">
+            {subsystem === 'rf-sensor' && `${rfSensor.scanBandMHz} MHz`}
+            {subsystem === 'aesa-radar' && `${aesaRadar.band}-Band · RCS ${aesaRadar.uavRcsM2.toFixed(3)} m²`}
+            {subsystem === 'eo-ir' &&
+              `${eoIr.opticalZoom}x · FOV ${telemetry ? telemetry.eoIr.horizontalFovDeg.toFixed(1) : '12.0'}°`}
+            {subsystem === 'rf-jammer' &&
+              (rfJammer.txEnabled
+                ? rfJammer.countermeasureMode === 'gnss_spoofing'
+                  ? `L1 +${rfJammer.spoofPowerAdvantageDb} dB`
+                  : rfJammer.countermeasureMode === 'takeover'
+                    ? `${Math.round(telemetry?.rfJammer.takeoverProgressPct ?? 0)}%`
+                    : `TX ${rfJammer.txPowerW}W`
+                : 'TX STANDBY')}
+          </span>
+          <button
+            type="button"
+            onClick={() => setCollapsed((v) => !v)}
+            aria-label={collapsed ? 'Mở rộng màn hình phân tích' : 'Thu gọn màn hình phân tích'}
+            className="p-0.5 text-slate-400 hover:text-slate-100 rounded transition-colors cursor-pointer"
+          >
+            {collapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+          </button>
+        </div>
       </div>
 
-      {/* Real-time 2D Canvas */}
-      <div className="h-[156px] w-full bg-slate-950/90">
-        <canvas ref={canvasRef} className="block h-full w-full" />
-      </div>
+      {/* Collapsible Canvas & Telemetry Body */}
+      <div className={collapsed ? 'hidden' : 'block'}>
+        {/* Real-time 2D Canvas */}
+        <div className="h-[156px] w-full bg-slate-950/90">
+          <canvas ref={canvasRef} className="block h-full w-full" />
+        </div>
 
-      {/* Live Numeric Readouts Strip */}
-      <div className="px-3 py-2 border-t border-slate-800 bg-slate-950/75 text-[11px]">
+        {/* Live Numeric Readouts Strip */}
+        <div className="px-3 py-2 border-t border-slate-800 bg-slate-950/75 text-[11px]">
         {subsystem === 'rf-sensor' && (
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-3 font-mono tabular-nums text-slate-300">
@@ -254,11 +278,23 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
 
         {subsystem === 'eo-ir' && (
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-3 font-mono tabular-nums text-slate-300">
+            <div className="flex items-center gap-2.5 font-mono tabular-nums text-slate-300 truncate">
               <span>
-                Px:{' '}
-                <strong className="text-sky-300">
-                  {telemetry ? `${telemetry.eoIr.pixelsOnTarget.toFixed(1)}` : '--'}
+                AI:{' '}
+                <strong
+                  className={
+                    telemetry?.eoIr.status === 'IDENTIFIED'
+                      ? 'text-emerald-300'
+                      : telemetry?.eoIr.status === 'RECOGNIZED'
+                        ? 'text-sky-300'
+                        : 'text-amber-300'
+                  }
+                >
+                  {eoIr.aiClassifierEnabled && telemetry && telemetry.eoIr.aiConfidencePct > 0
+                    ? `${telemetry.eoIr.aiDetectedClass} ${Math.round(telemetry.eoIr.aiConfidencePct)}%`
+                    : telemetry?.eoIr.status === 'NLOS_BLOCKED'
+                      ? 'NLOS'
+                      : '---'}
                 </strong>
               </span>
               <span>
@@ -269,14 +305,8 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
                     : '---'}
                 </strong>
               </span>
-              <span>
-                Tương phản:{' '}
-                <strong className="text-slate-100">
-                  {telemetry ? `${Math.round(telemetry.eoIr.contrastScore)}%` : '--'}
-                </strong>
-              </span>
             </div>
-            <span className={`font-semibold text-[11px] whitespace-nowrap ${eoirStatus.colorClass}`}>
+            <span className={`font-semibold text-[11px] whitespace-nowrap shrink-0 ${eoirStatus.colorClass}`}>
               {eoirStatus.text}
             </span>
           </div>
@@ -341,6 +371,7 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
             </span>
           </div>
         )}
+        </div>
       </div>
     </section>
   );
@@ -712,102 +743,204 @@ function renderEOIRCameraFeed(
     ctx.fillRect(0, Math.max(0, horizonY), w, h - Math.max(0, horizonY));
   }
 
-  // 2. Render UAV Silhouette Inside Camera Reticle if Visible (LOS + In FOV)
+  // 2. Render Airframe-Specific UAV Silhouette Inside Camera Reticle if Visible (LOS + In FOV)
   if (eo && eo.isInFov && !eo.isNLOS) {
     const ux = cx + eo.uavOffsetFovX * (w * 0.42);
     const uy = cy - eo.uavOffsetFovY * (h * 0.42);
-    const uavScale = Math.max(0.32, Math.min(2.6, eo.pixelsOnTarget / 14));
+    const uavScale = Math.max(0.32, Math.min(2.35, eo.pixelsOnTarget / 15));
     const visAlpha = Math.max(0.12, Math.min(1, eo.contrastScore / 85));
+    const uavType = params.targetUavType;
 
     ctx.save();
     ctx.translate(ux, uy);
     ctx.scale(uavScale, uavScale);
     ctx.globalAlpha = visAlpha;
 
-    if (mode === 'ir_white_hot') {
-      // Thermal White-Hot: bright glowing battery core & 4 hot motors
-      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 18);
-      glow.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-      glow.addColorStop(0.5, 'rgba(203, 213, 225, 0.45)');
-      glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    const strokeMain =
+      mode === 'ir_white_hot'
+        ? '#e2e8f0'
+        : mode === 'ir_ironbow'
+          ? '#fb923c'
+          : params.atmosphere === 'night'
+            ? '#334155'
+            : '#0f172a';
+    const fillCore =
+      mode === 'ir_white_hot'
+        ? '#ffffff'
+        : mode === 'ir_ironbow'
+          ? '#fef9c3'
+          : params.atmosphere === 'night'
+            ? '#475569'
+            : '#e2e8f0';
+
+    // Thermal halo for IR channels
+    if (isIR) {
+      const haloR = uavType === 'fixed_wing' ? 23 : uavType === 'dji_mini' ? 12 : 19;
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, haloR);
+      if (mode === 'ir_white_hot') {
+        glow.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+        glow.addColorStop(0.5, 'rgba(203, 213, 225, 0.4)');
+        glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      } else {
+        glow.addColorStop(0, 'rgba(254, 240, 138, 0.95)');
+        glow.addColorStop(0.45, 'rgba(249, 115, 22, 0.62)');
+        glow.addColorStop(0.8, 'rgba(192, 38, 211, 0.24)');
+        glow.addColorStop(1, 'rgba(192, 38, 211, 0)');
+      }
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(0, 0, 18, 0, Math.PI * 2);
+      ctx.arc(0, 0, haloR, 0, Math.PI * 2);
       ctx.fill();
+    }
 
-      ctx.strokeStyle = '#e2e8f0';
-      ctx.lineWidth = 2;
+    const spinW = 4.5 + Math.sin(t * 45) * 1.4;
+
+    if (uavType === 'fixed_wing') {
+      // Swept Fixed-Wing UAV profile + V-tail + hot rear pusher engine
+      ctx.strokeStyle = strokeMain;
+      ctx.fillStyle = fillCore;
+      ctx.lineWidth = 2.2;
+      // Wide swept wings
       ctx.beginPath();
-      ctx.moveTo(-14, -4);
-      ctx.lineTo(14, -4);
+      ctx.moveTo(-22, 2);
+      ctx.lineTo(-4, -3);
+      ctx.lineTo(4, -3);
+      ctx.lineTo(22, 2);
+      ctx.lineTo(18, 4.5);
+      ctx.lineTo(3, 1.5);
+      ctx.lineTo(-3, 1.5);
+      ctx.lineTo(-18, 4.5);
+      ctx.closePath();
+      ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(-5, -4, 10, 6);
-      for (const mx of [-14, -7, 7, 14]) {
+      // Fuselage pod + V-tail
+      ctx.fillRect(-2.6, -6, 5.2, 11);
+      ctx.beginPath();
+      ctx.moveTo(-6, -8);
+      ctx.lineTo(0, -4);
+      ctx.lineTo(6, -8);
+      ctx.stroke();
+
+      // Glowing rear engine heat spot
+      if (isIR) {
+        ctx.fillStyle = mode === 'ir_ironbow' ? '#ffffff' : '#ffffff';
         ctx.beginPath();
-        ctx.arc(mx, -5, 2.2, 0, Math.PI * 2);
+        ctx.arc(0, -3.5, 3.2, 0, Math.PI * 2);
         ctx.fill();
       }
-    } else if (mode === 'ir_ironbow') {
-      // Ironbow palette: yellow-white battery core, orange arms, magenta halo
-      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 19);
-      glow.addColorStop(0, 'rgba(254, 240, 138, 0.98)');
-      glow.addColorStop(0.45, 'rgba(249, 115, 22, 0.65)');
-      glow.addColorStop(0.8, 'rgba(192, 38, 211, 0.25)');
-      glow.addColorStop(1, 'rgba(192, 38, 211, 0)');
-      ctx.fillStyle = glow;
+    } else if (uavType === 'dji_matrice') {
+      // Enterprise DJI Matrice RTK: wide H-arms, dual RTK antennas, tall landing skids, payload pod
+      ctx.strokeStyle = strokeMain;
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
-      ctx.arc(0, 0, 19, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.strokeStyle = '#fb923c';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(-14, -4);
-      ctx.lineTo(14, -4);
+      ctx.moveTo(-17, -4);
+      ctx.lineTo(17, -4);
+      // Tall landing skids
+      ctx.moveTo(-7, 2);
+      ctx.lineTo(-9, 10);
+      ctx.moveTo(7, 2);
+      ctx.lineTo(9, 10);
+      ctx.moveTo(-11, 10);
+      ctx.lineTo(-6, 10);
+      ctx.moveTo(6, 10);
+      ctx.lineTo(11, 10);
       ctx.stroke();
 
-      ctx.fillStyle = '#fef9c3';
-      ctx.fillRect(-5, -4, 10, 6);
+      ctx.fillStyle = fillCore;
+      ctx.fillRect(-7, -5, 14, 7);
+      // Underbelly Zenmuse camera pod
+      ctx.fillRect(-2.5, 2, 5, 4.5);
+      // Dual RTK stalks
+      ctx.fillRect(-4.5, -8, 1.8, 3);
+      ctx.fillRect(2.7, -8, 1.8, 3);
+      // 4 Enterprise motors
+      for (const mx of [-17, -10, 10, 17]) {
+        ctx.beginPath();
+        ctx.arc(mx, -5.5, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (uavType === 'hexacopter') {
+      // Heavy 6-Rotor Hexacopter silhouette
+      ctx.strokeStyle = strokeMain;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-18, -3);
+      ctx.lineTo(18, -3);
+      ctx.moveTo(-12, -6);
+      ctx.lineTo(12, -6);
+      ctx.stroke();
+
+      ctx.fillStyle = fillCore;
+      ctx.fillRect(-6, -5, 12, 6);
+      ctx.fillRect(-3, 1, 6, 4.5); // Suspended payload canister
+      for (const mx of [-18, -11, -5, 5, 11, 18]) {
+        ctx.beginPath();
+        ctx.arc(mx, -5, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (uavType === 'dji_mini') {
+      // Compact DJI Mini Series micro quadcopter
+      ctx.strokeStyle = strokeMain;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-9.5, -2.5);
+      ctx.lineTo(9.5, -2.5);
+      ctx.stroke();
+      ctx.fillStyle = fillCore;
+      ctx.fillRect(-3.6, -3.5, 7.2, 4.2);
+      for (const mx of [-9.5, -5, 5, 9.5]) {
+        ctx.beginPath();
+        ctx.arc(mx, -3.5, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
     } else {
-      // EO Daylight / Night visual quadcopter silhouette
-      ctx.strokeStyle = params.atmosphere === 'night' ? '#334155' : '#0f172a';
+      // Tactical Quadcopter FPV
+      ctx.strokeStyle = strokeMain;
       ctx.lineWidth = 2.2;
       ctx.beginPath();
       ctx.moveTo(-14, -4);
       ctx.lineTo(14, -4);
       ctx.stroke();
-
-      ctx.fillStyle = params.atmosphere === 'night' ? '#475569' : '#e2e8f0';
+      ctx.fillStyle = fillCore;
       ctx.fillRect(-5.5, -4.5, 11, 5.5);
-
-      // Spinning rotor blur lines
-      ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
-      ctx.lineWidth = 1.2;
-      const spinW = 5 + Math.sin(t * 45) * 1.5;
-      for (const mx of [-14, 14]) {
+      for (const mx of [-14, -7, 7, 14]) {
         ctx.beginPath();
-        ctx.moveTo(mx - spinW, -7);
-        ctx.lineTo(mx + spinW, -7);
+        ctx.arc(mx, -5, 2.0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Rotor blur streaks in EO daylight mode for multi-rotors
+    if (!isIR && uavType !== 'fixed_wing') {
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
+      ctx.lineWidth = 1.1;
+      const span = uavType === 'dji_mini' ? 9.5 : uavType === 'dji_matrice' || uavType === 'hexacopter' ? 17 : 14;
+      for (const mx of [-span, span]) {
+        ctx.beginPath();
+        ctx.moveTo(mx - spinW, -7.5);
+        ctx.lineTo(mx + spinW, -7.5);
         ctx.stroke();
       }
     }
     ctx.restore();
 
-    // AI / Optical Target Tracking Bounding Box when contrast sufficient
+    // EO/IR Vision AI Object Detection Bounding Box & Classification Label
     if (eo.contrastScore >= 18) {
-      const boxHalf = Math.max(13, Math.min(34, 14 * uavScale));
+      const baseW = uavType === 'fixed_wing' ? 22 : uavType === 'dji_mini' ? 12 : 16;
+      const baseH = uavType === 'dji_matrice' ? 14 : 11;
+      const boxHalfW = Math.max(15, Math.min(44, baseW * uavScale));
+      const boxHalfH = Math.max(12, Math.min(30, baseH * uavScale));
       const boxColor =
         eo.status === 'IDENTIFIED' ? '#22c55e' : eo.status === 'RECOGNIZED' ? '#38bdf8' : '#f59e0b';
+
       ctx.strokeStyle = boxColor;
       ctx.lineWidth = 1.4;
       const corner = 6;
-      // Draw crisp tactical corner brackets
       for (const sx of [-1, 1]) {
         for (const sy of [-1, 1]) {
-          const bx = ux + sx * boxHalf;
-          const by = uy + sy * boxHalf;
+          const bx = ux + sx * boxHalfW;
+          const by = uy + sy * boxHalfH;
           ctx.beginPath();
           ctx.moveTo(bx - sx * corner, by);
           ctx.lineTo(bx, by);
@@ -815,13 +948,24 @@ function renderEOIRCameraFeed(
           ctx.stroke();
         }
       }
-      ctx.font = '9px "JetBrains Mono", monospace';
-      ctx.fillStyle = boxColor;
-      ctx.fillText(
-        eo.status === 'IDENTIFIED' ? 'UAV [ID 96%]' : eo.status === 'RECOGNIZED' ? 'UAV [REC]' : 'TRK',
-        ux - boxHalf,
-        uy - boxHalf - 4
-      );
+
+      if (params.aiClassifierEnabled) {
+        const tagText = `${eo.aiDetectedClass} ${Math.round(eo.aiConfidencePct)}%`;
+        ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
+        const tw = ctx.measureText(tagText).width;
+        const tx = Math.max(6, Math.min(w - tw - 12, ux - boxHalfW));
+        const ty = Math.max(24, uy - boxHalfH - 4);
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
+        ctx.fillRect(tx - 2, ty - 9, tw + 5, 11);
+        ctx.fillStyle = boxColor;
+        ctx.fillText(tagText, tx, ty);
+
+        // Bottom thermal & estimated span tag
+        ctx.font = '8px "JetBrains Mono", monospace';
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.9)';
+        const metaText = `${eo.thermalSignatureC}°C · ${eo.estimatedWingspanM.toFixed(2)}m`;
+        ctx.fillText(metaText, tx, Math.min(h - 14, uy + boxHalfH + 10));
+      }
     }
   } else if (eo?.isNLOS) {
     // Urban building silhouette blocking camera LOS
@@ -867,7 +1011,39 @@ function renderEOIRCameraFeed(
     mode === 'eo' ? 'EO-HD' : mode === 'ir_white_hot' ? 'IR-WHOT' : 'IR-IRON';
   ctx.fillText(`${modeTag}  ${params.opticalZoom}X`, w - 82, 13);
 
+  // Compact AI Top-3 Softmax Probability Mini-Overlay (Bottom-Right inside viewfinder)
+  if (params.aiClassifierEnabled && eo && eo.aiTopCandidates.length > 0) {
+    const panelW = 128;
+    const panelH = 44;
+    const px = w - panelW - 6;
+    const py = h - panelH - 5;
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.76)';
+    ctx.fillRect(px, py, panelW, panelH);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(px, py, panelW, panelH);
+
+    ctx.font = '8px "JetBrains Mono", monospace';
+    for (let i = 0; i < Math.min(3, eo.aiTopCandidates.length); i++) {
+      const c = eo.aiTopCandidates[i];
+      const ry = py + 11 + i * 13;
+      const barColor = i === 0 ? (eo.status === 'IDENTIFIED' ? '#22c55e' : '#38bdf8') : '#64748b';
+      ctx.fillStyle = i === 0 ? '#f1f5f9' : '#94a3b8';
+      const shortName = c.label.length > 13 ? c.label.slice(0, 12) : c.label;
+      ctx.fillText(shortName, px + 4, ry);
+      ctx.fillStyle = barColor;
+      ctx.fillText(`${Math.round(c.confidencePct)}%`, px + panelW - 24, ry);
+      // Thin confidence bar under each row
+      const barW = Math.max(2, ((panelW - 8) * Math.min(100, c.confidencePct)) / 100);
+      ctx.fillStyle = 'rgba(51, 65, 85, 0.55)';
+      ctx.fillRect(px + 4, ry + 2.5, panelW - 8, 2);
+      ctx.fillStyle = barColor;
+      ctx.fillRect(px + 4, ry + 2.5, barW, 2);
+    }
+  }
+
   // Laser Rangefinder Status bottom-left
+  ctx.font = '9px "JetBrains Mono", monospace';
   ctx.fillStyle = eo?.lrfMeasuredM ? '#4ade80' : '#64748b';
   ctx.fillText(
     eo?.lrfMeasuredM ? `LRF: ${Math.round(eo.lrfMeasuredM)} m` : 'LRF: STBY',

@@ -11,6 +11,7 @@ import {
   Radio,
   RotateCcw,
   Satellite,
+  ScanEye,
   SlidersHorizontal,
   Zap,
 } from 'lucide-react';
@@ -30,8 +31,10 @@ import type {
   SpoofingScenario,
   SubsystemId,
   TakeoverCommand,
+  UAVTargetType,
   WeatherCondition,
 } from '../types/cuas';
+import { UAV_TARGET_SPECS } from '../utils/physics';
 
 interface ControlPanelProps {
   subsystem: SubsystemId;
@@ -83,7 +86,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   return (
     <aside
       aria-label="Bảng điều khiển thông số"
-      className="fixed top-16 right-3 bottom-[236px] z-20 w-[324px] flex flex-col rounded-lg border border-slate-700/85 bg-slate-900/80 backdrop-blur-md shadow-2xl overflow-hidden"
+      className="fixed top-16 right-3 bottom-3 z-20 w-[324px] flex flex-col rounded-lg border border-slate-700/85 bg-slate-900/80 backdrop-blur-md shadow-2xl overflow-hidden"
     >
       {/* Panel Header */}
       <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-700/80 bg-slate-950/60 shrink-0">
@@ -103,7 +106,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           <h2 className="text-xs font-semibold tracking-wide text-slate-100 truncate">
             {subsystem === 'rf-sensor' && 'Cấu hình Cảm biến RF'}
             {subsystem === 'aesa-radar' && 'Cấu hình Radar AESA'}
-            {subsystem === 'eo-ir' && 'Cấu hình Camera EO/IR'}
+            {subsystem === 'eo-ir' && 'Cấu hình Camera EO/IR AI'}
             {subsystem === 'rf-jammer' && cmMode === 'jamming' && 'Chế áp: Gây nhiễu RF'}
             {subsystem === 'rf-jammer' && cmMode === 'gnss_spoofing' && 'Chế áp: GNSS Spoofing'}
             {subsystem === 'rf-jammer' && cmMode === 'takeover' && 'Chế áp: Cyber Takeover'}
@@ -472,8 +475,111 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
         {subsystem === 'eo-ir' && (
           <>
+            {/* EO/IR AI Target Recognition Module */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
+                  <ScanEye className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  Nhận dạng UAV bằng AI
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={eoIr.aiClassifierEnabled}
+                  onClick={() => onChangeEOIR({ aiClassifierEnabled: !eoIr.aiClassifierEnabled })}
+                  className={`px-2.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer ${
+                    eoIr.aiClassifierEnabled
+                      ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/50'
+                      : 'bg-slate-800 text-slate-400 border border-slate-700'
+                  }`}
+                >
+                  {eoIr.aiClassifierEnabled ? 'AI ON' : 'AI OFF'}
+                </button>
+              </div>
+
+              {/* Target Airframe Selector */}
+              <div className="space-y-1">
+                <div className="text-[10px] font-medium text-slate-400">
+                  Mục tiêu UAV mô phỏng (3D & Quang-Nhiệt)
+                </div>
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-md bg-slate-950/80 border border-slate-800">
+                  {(
+                    [
+                      { id: 'dji_mini', label: 'DJI Mini Series' },
+                      { id: 'dji_matrice', label: 'DJI Matrice' },
+                      { id: 'fixed_wing', label: 'Fixed-Wing' },
+                      { id: 'quadcopter', label: 'Quadcopter FPV' },
+                      { id: 'hexacopter', label: 'Hexacopter 6-Rotor' },
+                    ] as { id: UAVTargetType; label: string }[]
+                  ).map((uav, idx) => (
+                    <button
+                      key={uav.id}
+                      type="button"
+                      onClick={() => onChangeEOIR({ targetUavType: uav.id })}
+                      className={`py-1.5 px-1.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        idx === 4 ? 'col-span-2' : ''
+                      } ${
+                        eoIr.targetUavType === uav.id
+                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-500/50'
+                          : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                      }`}
+                    >
+                      {uav.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Live AI Classification Output Card */}
+              {eoIr.aiClassifierEnabled && (
+                <div className="rounded-md border border-slate-800 bg-slate-950/80 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums">
+                    <span className="font-bold text-emerald-300 truncate">
+                      {telemetry?.eoIr.aiDetectedClass ?? 'SCANNING...'}
+                    </span>
+                    <span className="text-slate-200 font-semibold shrink-0">
+                      {telemetry && telemetry.eoIr.aiConfidencePct > 0
+                        ? `${telemetry.eoIr.aiConfidencePct.toFixed(1)}%`
+                        : '--'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400">
+                    <span className="truncate">
+                      {telemetry?.eoIr.aiCategory ?? UAV_TARGET_SPECS[eoIr.targetUavType].category}
+                    </span>
+                    <span className="shrink-0">
+                      {UAV_TARGET_SPECS[eoIr.targetUavType].wingspanM.toFixed(2)}m ·{' '}
+                      {UAV_TARGET_SPECS[eoIr.targetUavType].thermalTempC}°C
+                    </span>
+                  </div>
+                  {telemetry && telemetry.eoIr.aiTopCandidates.length > 0 && (
+                    <div className="pt-1 border-t border-slate-800/80 space-y-1">
+                      {telemetry.eoIr.aiTopCandidates.map((cand, idx) => (
+                        <div key={cand.type} className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[9.5px] font-mono tabular-nums">
+                            <span className={idx === 0 ? 'text-slate-200' : 'text-slate-400'}>
+                              {cand.label}
+                            </span>
+                            <span className={idx === 0 ? 'text-emerald-300' : 'text-slate-500'}>
+                              {cand.confidencePct.toFixed(1)}%
+                            </span>
+                          </div>
+                          <div className="h-1 w-full rounded bg-slate-800 overflow-hidden">
+                            <div
+                              className={idx === 0 ? 'h-full bg-emerald-400' : 'h-full bg-slate-600'}
+                              style={{ width: `${Math.min(100, cand.confidencePct)}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Optical / Thermal Sensor Mode */}
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 pt-2 border-t border-slate-800">
               <div className="text-[11px] font-medium text-slate-300">Kênh cảm biến Quang – Nhiệt</div>
               <div className="grid grid-cols-3 gap-1.5 p-1 rounded-md bg-slate-950/80 border border-slate-800">
                 {(

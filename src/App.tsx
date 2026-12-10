@@ -57,8 +57,10 @@ const INITIAL_AESA_RADAR: AESARadarParams = {
 
 const INITIAL_EO_IR: EOIRCameraParams = {
   sensorMode: 'ir_ironbow',
-  opticalZoom: 8,
+  opticalZoom: 12,
   atmosphere: 'clear',
+  targetUavType: 'dji_matrice',
+  aiClassifierEnabled: true,
   autoTrack: true,
   manualAzimuthDeg: 40,
   manualElevationDeg: 14,
@@ -93,7 +95,7 @@ const INITIAL_RF_JAMMER: RFJammerParams = {
 const SUBSYSTEM_TABS: { id: SubsystemId; label: string }[] = [
   { id: 'rf-sensor', label: 'Cảm biến RF' },
   { id: 'aesa-radar', label: 'Radar AESA' },
-  { id: 'eo-ir', label: 'Camera EO/IR' },
+  { id: 'eo-ir', label: 'Camera EO/IR AI' },
   { id: 'rf-jammer', label: 'Chế áp & Takeover' },
 ];
 
@@ -245,17 +247,23 @@ export default function App() {
           ? `LRF ${Math.round(telemetry.eoIr.lrfMeasuredM)} m`
           : `Cự ly ${Math.round(telemetry.eoIr.uavDistanceM)} m`;
       if (st === 'IDENTIFIED') {
+        const aiTitle = eoIr.aiClassifierEnabled
+          ? `AI NHẬN DẠNG: ${telemetry.eoIr.aiDetectedClass} (${telemetry.eoIr.aiConfidencePct.toFixed(1)}%)`
+          : 'XÁC MINH QUANG – NHIỆT (DRI ID)';
         return {
           tone: 'orange',
-          title: 'XÁC MINH QUANG – NHIỆT (DRI ID)',
-          detail: `${lrfStr} · ${telemetry.eoIr.pixelsOnTarget.toFixed(0)} px trên mục tiêu · Tương phản ${Math.round(telemetry.eoIr.contrastScore)}%`,
+          title: aiTitle,
+          detail: `${telemetry.eoIr.aiCategory} · ${lrfStr} · ${telemetry.eoIr.thermalSignatureC}°C`,
         };
       }
       if (st === 'RECOGNIZED') {
+        const aiTitle = eoIr.aiClassifierEnabled
+          ? `AI PHÂN LOẠI SƠ BỘ: ${telemetry.eoIr.aiDetectedClass} (${Math.round(telemetry.eoIr.aiConfidencePct)}%)`
+          : 'NHẬN DẠNG MỤC TIÊU EO/IR';
         return {
           tone: 'cyan',
-          title: 'NHẬN DẠNG MỤC TIÊU EO/IR',
-          detail: `${lrfStr} · Tăng zoom quang học để định danh chi tiết UAV`,
+          title: aiTitle,
+          detail: `${lrfStr} · Tăng zoom quang học để định danh chính xác model UAV`,
         };
       }
       if (st === 'NLOS_BLOCKED') {
@@ -438,11 +446,11 @@ export default function App() {
         </div>
       </header>
 
-      {/* Top-Left Live Tactical Alert Callout (Appears on Active Detection / NLOS / Fail-Safe) */}
+      {/* Top-Center Live Tactical Alert Callout (Appears on Active Detection / NLOS / Fail-Safe) */}
       {alertInfo && (
         <div
           role="status"
-          className={`fixed top-16 left-3 z-20 max-w-[350px] rounded-lg border px-3 py-2 backdrop-blur-md shadow-xl ${
+          className={`fixed top-16 left-1/2 -translate-x-1/2 z-20 max-w-[380px] rounded-lg border px-3 py-2 backdrop-blur-md shadow-xl ${
             alertInfo.tone === 'cyan'
               ? 'border-cyan-500/50 bg-slate-900/85 text-cyan-200'
               : alertInfo.tone === 'rose'

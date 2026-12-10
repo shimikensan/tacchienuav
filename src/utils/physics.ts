@@ -11,7 +11,9 @@ import type {
   RFSensorParams,
   RFSensorTelemetry,
   TakeoverPhase,
+  UAVAICandidate,
   UAVFailSafeState,
+  UAVTargetType,
   WeatherCondition,
 } from '../types/cuas';
 
@@ -289,17 +291,95 @@ export function computeAESARadarPhysics(
 }
 
 /* ============================================================================
- * SUBSYSTEM 3: EO/IR OPTICAL & THERMAL CAMERA (JOHNSON CRITERIA + ATMOSPHERE)
+ * SUBSYSTEM 3: EO/IR OPTICAL & THERMAL CAMERA (JOHNSON CRITERIA + AI CLASSIFIER)
  * ============================================================================ */
+
+export interface UAVTargetSpec {
+  type: UAVTargetType;
+  label: string;
+  shortLabel: string;
+  category: string;
+  genericClass: string;
+  wingspanM: number;
+  thermalTempC: number;
+  thermalBoost: number;
+  rcsM2: number;
+  confusableWith: [UAVTargetType, UAVTargetType];
+}
+
+export const UAV_TARGET_SPECS: Record<UAVTargetType, UAVTargetSpec> = {
+  dji_mini: {
+    type: 'dji_mini',
+    label: 'DJI Mini Series',
+    shortLabel: 'DJI MINI',
+    category: 'Micro Quad · <250g',
+    genericClass: 'MICRO MULTI-ROTOR',
+    wingspanM: 0.25,
+    thermalTempC: 39,
+    thermalBoost: 0.8,
+    rcsM2: 0.008,
+    confusableWith: ['quadcopter', 'dji_matrice'],
+  },
+  dji_matrice: {
+    type: 'dji_matrice',
+    label: 'DJI Matrice RTK',
+    shortLabel: 'DJI MATRICE',
+    category: 'Enterprise Quad · Payload',
+    genericClass: 'HEAVY MULTI-ROTOR',
+    wingspanM: 0.9,
+    thermalTempC: 68,
+    thermalBoost: 1.08,
+    rcsM2: 0.12,
+    confusableWith: ['hexacopter', 'quadcopter'],
+  },
+  fixed_wing: {
+    type: 'fixed_wing',
+    label: 'Fixed-Wing UAV',
+    shortLabel: 'FIXED-WING',
+    category: 'Cánh bằng · Trinh sát tầm xa',
+    genericClass: 'FIXED-WING AIRFRAME',
+    wingspanM: 1.65,
+    thermalTempC: 84,
+    thermalBoost: 1.15,
+    rcsM2: 0.18,
+    confusableWith: ['dji_matrice', 'quadcopter'],
+  },
+  quadcopter: {
+    type: 'quadcopter',
+    label: 'Quadcopter FPV',
+    shortLabel: 'QUADCOPTER',
+    category: 'Tactical X-Frame FPV',
+    genericClass: 'MULTI-ROTOR UAV',
+    wingspanM: 0.48,
+    thermalTempC: 58,
+    thermalBoost: 1.0,
+    rcsM2: 0.04,
+    confusableWith: ['dji_mini', 'dji_matrice'],
+  },
+  hexacopter: {
+    type: 'hexacopter',
+    label: 'Hexacopter Heavy',
+    shortLabel: 'HEXACOPTER',
+    category: '6-Rotor · Chở tải nặng',
+    genericClass: 'HEAVY MULTI-ROTOR',
+    wingspanM: 1.18,
+    thermalTempC: 75,
+    thermalBoost: 1.12,
+    rcsM2: 0.15,
+    confusableWith: ['dji_matrice', 'quadcopter'],
+  },
+};
 
 export function getEOIRMetrics(params: EOIRCameraParams) {
   const isIR = params.sensorMode !== 'eo';
+  const spec = UAV_TARGET_SPECS[params.targetUavType] ?? UAV_TARGET_SPECS.quadcopter;
+
   // Base 1x horizontal FOV: EO 46°, Thermal LWIR 34°; shrinks inversely with optical zoom
   const baseFovDeg = isIR ? 34 : 46;
-  const horizontalFovDeg = Math.max(1.4, baseFovDeg / Math.max(1, params.opticalZoom));
+  const horizontalFovDeg = Math.max(1.2, baseFovDeg / Math.max(1, params.opticalZoom));
   const verticalFovDeg = horizontalFovDeg * 0.62;
 
-  // Sensor horizontal pixel count (EO Full-HD 1920px vs Uncooled/Cooled LWIR 640px)
+  // Sensor horizontal pixel count (EO Full-HD 1920px vs Cooled/Uncooled LWIR 640px)
   const sensorPixels = isIR ? 640 : 1920;
 
   // Atmospheric extinction coefficient (km^-1): EO struggles heavily in fog/night; IR penetrates fog & thrives at night
@@ -313,30 +393,34 @@ export function getEOIRMetrics(params: EOIRCameraParams) {
     contrastBase = isIR ? 98 : 16;
   }
 
-  // Johnson Criteria Identification range (~10 pixels across a 0.5m UAV wingspan), modulated by atmospheric visibility
+  if (isIR) {
+    contrastBase = Math.min(100, contrastBase * spec.thermalBoost);
+  }
+
+  // Johnson Criteria Identification range (~10 pixels across actual UAV characteristic wingspan)
   const fovRad = (horizontalFovDeg * Math.PI) / 180;
-  const uavSizeM = 0.52;
-  const opticalIdRangeM = (uavSizeM * sensorPixels) / (10 * 2 * Math.tan(fovRad / 2));
+  const opticalIdRangeM = (spec.wingspanM * sensorPixels) / (10 * 2 * Math.tan(fovRad / 2));
   const visCapM =
     params.atmosphere === 'clear'
       ? isIR
-        ? 1450
-        : 1800
+        ? 1500
+        : 1850
       : params.atmosphere === 'fog'
         ? isIR
-          ? 1100
+          ? 1150
           : 340
         : isIR
-          ? 1550
+          ? 1600
           : 180;
 
   const maxIdentificationRangeM = Math.max(
     140,
-    Math.min(1800, Math.min(opticalIdRangeM, visCapM))
+    Math.min(1850, Math.min(opticalIdRangeM, visCapM))
   );
 
   return {
     isIR,
+    spec,
     horizontalFovDeg,
     verticalFovDeg,
     sensorPixels,
@@ -354,6 +438,7 @@ export function computeEOIRPhysics(
   isNLOS: boolean
 ): EOIRCameraTelemetry {
   const m = getEOIRMetrics(params);
+  const spec = m.spec;
   const horizDistM = Math.hypot(uavPosMeters.x, uavPosMeters.z);
   const slantDistM = Math.max(8, Math.hypot(horizDistM, uavPosMeters.y));
   const uavAzimuthDeg = xzToAzimuthDeg(uavPosMeters.x, uavPosMeters.z);
@@ -370,9 +455,9 @@ export function computeEOIRPhysics(
   const transmittance = Math.exp(-m.extinctionPerKm * distKm);
   const contrastScore = Math.max(0, Math.min(100, m.contrastBase * transmittance));
 
-  // Pixels subtended by 0.52m UAV across horizontal sensor plane
+  // Pixels subtended by real UAV wingspan across horizontal sensor plane
   const fovRad = (m.horizontalFovDeg * Math.PI) / 180;
-  const angularWidthRad = 0.52 / slantDistM;
+  const angularWidthRad = spec.wingspanM / slantDistM;
   const pixelsOnTarget = Math.max(0.4, (angularWidthRad / fovRad) * m.sensorPixels);
 
   let status: EOIRCameraTelemetry['status'] = 'IDENTIFIED';
@@ -382,9 +467,9 @@ export function computeEOIRPhysics(
     status = 'OUT_OF_FOV';
   } else if (contrastScore < 18) {
     status = 'POOR_VISIBILITY';
-  } else if (pixelsOnTarget >= 11) {
+  } else if (pixelsOnTarget >= 10) {
     status = 'IDENTIFIED';
-  } else if (pixelsOnTarget >= 5.5) {
+  } else if (pixelsOnTarget >= 4.8) {
     status = 'RECOGNIZED';
   } else {
     status = 'DETECTED';
@@ -392,6 +477,56 @@ export function computeEOIRPhysics(
 
   const lrfMeasuredM =
     params.lrfEnabled && !isNLOS && isInFov && slantDistM <= 1900 ? slantDistM : null;
+
+  // Real-time EO/IR Vision AI Classifier Softmax Output
+  let aiDetectedClass = 'NO TARGET LOCK';
+  let aiCategory = 'Chưa khóa mục tiêu';
+  let aiConfidencePct = 0;
+  let aiTopCandidates: UAVAICandidate[] = [];
+
+  if (status === 'IDENTIFIED' || status === 'RECOGNIZED' || status === 'DETECTED') {
+    const pxFactor = Math.min(1, pixelsOnTarget / 22);
+    const contrastFactor = Math.min(1, contrastScore / 88);
+    // Slight deterministic quality score in [0..1]
+    const quality = pxFactor * 0.68 + contrastFactor * 0.32;
+
+    if (status === 'IDENTIFIED') {
+      aiDetectedClass = spec.shortLabel;
+      aiCategory = spec.category;
+      aiConfidencePct = Math.min(99.3, Math.max(76.5, 74 + quality * 25.3));
+    } else if (status === 'RECOGNIZED') {
+      aiDetectedClass = spec.genericClass;
+      aiCategory = `Nghi vấn: ${spec.label}`;
+      aiConfidencePct = Math.min(75.5, Math.max(48.0, 44 + quality * 36));
+    } else {
+      aiDetectedClass = 'AERIAL OBJECT (LOW RES)';
+      aiCategory = 'Cần tăng Zoom để nhận diện';
+      aiConfidencePct = Math.min(46.0, Math.max(18.0, 16 + quality * 34));
+    }
+
+    const rem = Math.max(0.7, 100 - aiConfidencePct);
+    const secondPct = Math.round(rem * 0.66 * 10) / 10;
+    const thirdPct = Math.max(0.2, Math.round((rem - secondPct) * 10) / 10);
+
+    const [c2Type, c3Type] = spec.confusableWith;
+    aiTopCandidates = [
+      {
+        type: spec.type,
+        label: spec.label,
+        confidencePct: Math.round(aiConfidencePct * 10) / 10,
+      },
+      {
+        type: c2Type,
+        label: UAV_TARGET_SPECS[c2Type].label,
+        confidencePct: secondPct,
+      },
+      {
+        type: c3Type,
+        label: UAV_TARGET_SPECS[c3Type].label,
+        confidencePct: thirdPct,
+      },
+    ];
+  }
 
   return {
     maxIdentificationRangeM: m.maxIdentificationRangeM,
@@ -411,6 +546,13 @@ export function computeEOIRPhysics(
     isNLOS,
     lrfMeasuredM,
     status,
+    targetUavType: spec.type,
+    aiDetectedClass,
+    aiCategory,
+    aiConfidencePct,
+    aiTopCandidates,
+    estimatedWingspanM: spec.wingspanM,
+    thermalSignatureC: spec.thermalTempC,
   };
 }
 

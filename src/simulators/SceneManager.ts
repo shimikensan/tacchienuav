@@ -108,7 +108,7 @@ function getTileUrl(layer: MapLayerType, z: number, x: number, y: number): strin
   if (layer === 'street') {
     return `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
   }
-  return `https://basemaps.cartocdn.com/dark_all/${z}/${x}/${y}.png`;
+  return `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${z}/${y}/${x}`;
 }
 
 export class SceneManager {
@@ -255,7 +255,7 @@ export class SceneManager {
     // 2. Scene & Atmospheric Fog
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x060b14);
-    this.scene.fog = new THREE.FogExp2(0x060b14, 0.0021);
+    this.scene.fog = new THREE.FogExp2(0x060b14, 0.00075);
 
     // Studio environment map for crisp metallic reflections
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -268,15 +268,16 @@ export class SceneManager {
     // 3. Camera & OrbitControls
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.5, 1600);
+    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.25, 4500);
     this.camera.position.copy(DEFAULT_CAMERA_POS);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.07;
     this.controls.maxPolarAngle = Math.PI / 2 - 0.03;
-    this.controls.minDistance = 12;
-    this.controls.maxDistance = 260;
+    this.controls.minDistance = 3.5;
+    this.controls.maxDistance = 850;
+    this.controls.zoomSpeed = 1.4;
     this.controls.target.copy(DEFAULT_CAMERA_TARGET);
     this.controls.update();
 
@@ -594,6 +595,7 @@ export class SceneManager {
     this.rfDomeWire = new THREE.Mesh(initialRfGeo, rfWireMat);
     this.rfDomeWire.renderOrder = 3;
     this.rfConeRim = new THREE.Line(createConeOfSilenceRimGeometry(24, 0.8), rfRimMat);
+    this.rfConeRim.visible = false;
     this.rfConeRim.renderOrder = 4;
 
     this.rfDomeGroup.add(this.rfDomeMesh, this.rfDomeWire, this.rfConeRim);
@@ -631,6 +633,7 @@ export class SceneManager {
     this.aesaDomeWire = new THREE.Mesh(initialAesaGeo, aesaWireMat);
     this.aesaDomeWire.renderOrder = 3;
     this.aesaConeRim = new THREE.Line(createConeOfSilenceRimGeometry(35, 0.85), aesaRimMat);
+    this.aesaConeRim.visible = false;
     this.aesaConeRim.renderOrder = 4;
 
     this.aesaDomeGroup.add(this.aesaDomeMesh, this.aesaDomeWire, this.aesaConeRim);
@@ -1139,6 +1142,12 @@ export class SceneManager {
     this.eoIrRig.eoLensMat.emissiveIntensity = isThermal ? 0.15 : 1.1;
     this.eoIrRig.irLensMat.emissiveIntensity = isThermal ? 1.35 : 0.2;
 
+    // 4C. Switch active 3D UAV airframe mesh (DJI Mini / DJI Matrice / Fixed-Wing / Quadcopter / Hexacopter)
+    const activeUavType = cfg.eoIr.targetUavType;
+    (Object.keys(this.uavRig.variants) as Array<keyof typeof this.uavRig.variants>).forEach((k) => {
+      this.uavRig.variants[k].visible = k === activeUavType;
+    });
+
     // 5. Subsystem 4: Electronic Suppression (Jamming / GNSS Spoofing / Takeover)
     this.rfJammerRig.directionalGunGroup.visible = cfg.rfJammer.antennaType === 'directional';
     this.rfJammerRig.omniCrownGroup.visible = cfg.rfJammer.antennaType === 'omni';
@@ -1358,9 +1367,12 @@ export class SceneManager {
     this.elapsedSec += dt;
     const cfg = this.config;
 
-    // 1. Spin UAV rotors continuously
+    // 1. Spin UAV rotors & fixed-wing pusher propeller continuously
     for (let i = 0; i < this.uavRig.rotors.length; i++) {
       this.uavRig.rotors[i].rotation.y += dt * (i % 2 === 0 ? 42 : -42);
+    }
+    for (let i = 0; i < this.uavRig.pusherProps.length; i++) {
+      this.uavRig.pusherProps[i].rotation.z += dt * 48;
     }
 
     // 2. Determine antenna/gimbal origin height & current UAV orbit parameters
@@ -1642,7 +1654,8 @@ export class SceneManager {
         this.uavRig.group.rotation.x *= Math.max(0, 1 - dt * 5);
       }
     } else {
-      this.uavRig.group.rotation.z *= Math.max(0, 1 - dt * 5);
+      const targetBank = cfg.eoIr.targetUavType === 'fixed_wing' ? 0.24 : 0;
+      this.uavRig.group.rotation.z += (targetBank - this.uavRig.group.rotation.z) * Math.min(1, dt * 4);
       this.uavRig.group.rotation.x *= Math.max(0, 1 - dt * 5);
     }
 
