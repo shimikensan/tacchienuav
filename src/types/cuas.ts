@@ -1,4 +1,4 @@
-export type SubsystemId = 'rf-sensor' | 'aesa-radar' | 'eo-ir' | 'rf-jammer';
+export type SubsystemId = 'rf-sensor' | 'aesa-radar' | 'eo-ir' | 'rf-jammer' | 'sensor-fusion';
 
 export type MapLayerType = 'dark' | 'satellite' | 'street';
 export type MapPlacementTarget = 'station' | 'uav' | 'pilot';
@@ -28,7 +28,7 @@ export interface RFSensorParams {
   sensitivityDbm: number; // -110 to -75 dBm
   environment: RFEnvironment;
   uavOrbitDistanceM: number; // 80 - 1600 m
-  uavAltitudeM: number; // 20 - 300 m
+  uavAltitudeM: number; // 20 - 1000 m
   // Remote ID Decoding parameters
   remoteIdEnabled: boolean;
   remoteIdProtocol: RemoteIdProtocol;
@@ -84,13 +84,14 @@ export interface RFSensorTelemetry {
 }
 
 /* ---------- Subsystem 2: AESA Radar ---------- */
-export type AESAArrayConfig = 'single-120' | 'quad-360';
+export type AESAArrayConfig = 'single-120' | 'rotating-360' | 'tri-360' | 'quad-360';
 export type AESABand = 'S' | 'X' | 'Ku';
 export type WeatherCondition = 'clear' | 'moderate_rain' | 'storm';
 
 export interface AESARadarParams {
   arrayConfig: AESAArrayConfig;
   arrayAzimuthDeg: number; // center azimuth when single-120
+  rotationRpm: number; // 6 - 60 RPM when rotating-360
   band: AESABand;
   weather: WeatherCondition;
   txPowerW: number; // 50 - 1000 W
@@ -274,6 +275,67 @@ export interface RFJammerTelemetry {
   capturedTargetId: string;
 }
 
+/* ---------- Subsystem 5: Sensor Fusion + Slew-to-Cue ---------- */
+export type CuePrioritySource = 'auto' | 'radar_first' | 'rf_first';
+export type SlewToCuePhase =
+  | 'SEARCHING'
+  | 'CUE_ACQUIRED'
+  | 'SLEWING'
+  | 'OPTICAL_LOCK'
+  | 'FUSED_CONFIRMED';
+
+export type FusionCueSource =
+  | 'NONE'
+  | 'AESA_RADAR'
+  | 'RF_REMOTE_ID'
+  | 'RF_DF'
+  | 'FUSED_RF_RADAR';
+
+export interface SensorFusionParams {
+  enableRF: boolean;
+  enableRadar: boolean;
+  enableEOIR: boolean;
+  slewToCueEnabled: boolean;
+  cuePriority: CuePrioritySource;
+  autoOpticalZoom: boolean;
+  showCoverageVolumes: boolean;
+  uavOrbitDistanceM: number; // 80 - 1600 m
+  uavAltitudeM: number; // 20 - 1000 m
+}
+
+export interface SensorFusionTelemetry {
+  phase: SlewToCuePhase;
+  activeSensorCount: number;
+  contributingSensors: {
+    rf: boolean;
+    remoteId: boolean;
+    radar: boolean;
+    eoir: boolean;
+  };
+  cueSource: FusionCueSource;
+  cueAzimuthDeg: number | null;
+  cueElevationDeg: number | null;
+  cueRangeM: number | null;
+  gimbalAzimuthDeg: number;
+  gimbalElevationDeg: number;
+  slewErrorDeg: number;
+  effectiveZoom: number;
+  fusedConfidencePct: number;
+  cepErrorM: number;
+  trackId: string;
+  uavDistanceM: number;
+  uavAltitudeM: number;
+  uavAzimuthDeg: number;
+  uavElevationDeg: number;
+  uavSpeedMs: number;
+  threatLevel: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  aiClassification: string;
+  aiConfidencePct: number;
+  remoteIdUasId: string | null;
+  pilotGeolocated: boolean;
+  activeMaxRangeM: number;
+}
+
 /* ---------- Unified Live Telemetry Snapshot ---------- */
 export interface SimulationTelemetry {
   subsystem: SubsystemId;
@@ -284,4 +346,5 @@ export interface SimulationTelemetry {
   aesaRadar: AESARadarTelemetry;
   eoIr: EOIRCameraTelemetry;
   rfJammer: RFJammerTelemetry;
+  sensorFusion: SensorFusionTelemetry;
 }

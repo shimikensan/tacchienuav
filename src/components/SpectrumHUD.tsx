@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
+  Layers,
   Radar,
   Radio,
   Satellite,
@@ -17,6 +18,7 @@ import type {
   EOIRCameraParams,
   RFJammerParams,
   RFSensorParams,
+  SensorFusionParams,
   SimulationTelemetry,
   SubsystemId,
 } from '../types/cuas';
@@ -28,6 +30,7 @@ interface SpectrumHUDProps {
   aesaRadar: AESARadarParams;
   eoIr: EOIRCameraParams;
   rfJammer: RFJammerParams;
+  sensorFusion: SensorFusionParams;
   telemetry: SimulationTelemetry | null;
 }
 
@@ -66,26 +69,51 @@ const FAILSAFE_LABEL: Record<string, { text: string; colorClass: string }> = {
   TAKEOVER_CONTROL: { text: 'ĐÃ CHIẾM QUYỀN ĐIỀU KHIỂN', colorClass: 'text-cyan-300' },
 };
 
+const FUSION_PHASE_LABEL: Record<string, { text: string; colorClass: string }> = {
+  SEARCHING: { text: 'ĐANG TRINH SÁT ĐA KÊNH', colorClass: 'text-slate-400' },
+  CUE_ACQUIRED: { text: 'ĐÃ NHẬN CHỈ THỊ CUE', colorClass: 'text-amber-300' },
+  SLEWING: { text: 'SLEW-TO-CUE ĐANG XOAY', colorClass: 'text-amber-300' },
+  OPTICAL_LOCK: { text: 'KHÓA QUANG HỌC EO/IR', colorClass: 'text-sky-300' },
+  FUSED_CONFIRMED: { text: 'XÁC MINH HỢP NHẤT', colorClass: 'text-emerald-300' },
+};
+
 export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
   subsystem,
   rfSensor,
   aesaRadar,
   eoIr,
   rfJammer,
+  sensorFusion,
   telemetry,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const collapsedRef = useRef(false);
-  const stateRef = useRef({ subsystem, rfSensor, aesaRadar, eoIr, rfJammer, telemetry });
+  const stateRef = useRef({
+    subsystem,
+    rfSensor,
+    aesaRadar,
+    eoIr,
+    rfJammer,
+    sensorFusion,
+    telemetry,
+  });
 
   useEffect(() => {
     collapsedRef.current = collapsed;
   }, [collapsed]);
 
   useEffect(() => {
-    stateRef.current = { subsystem, rfSensor, aesaRadar, eoIr, rfJammer, telemetry };
-  }, [subsystem, rfSensor, aesaRadar, eoIr, rfJammer, telemetry]);
+    stateRef.current = {
+      subsystem,
+      rfSensor,
+      aesaRadar,
+      eoIr,
+      rfJammer,
+      sensorFusion,
+      telemetry,
+    };
+  }, [subsystem, rfSensor, aesaRadar, eoIr, rfJammer, sensorFusion, telemetry]);
 
   useEffect(() => {
     let rafId = 0;
@@ -117,6 +145,8 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
             renderAESARadarScope(ctx, w, h, t, s.aesaRadar, s.telemetry);
           } else if (s.subsystem === 'eo-ir') {
             renderEOIRCameraFeed(ctx, w, h, t, s.eoIr, s.telemetry);
+          } else if (s.subsystem === 'sensor-fusion') {
+            renderSensorFusionScope(ctx, w, h, t, s.sensorFusion, s.aesaRadar, s.telemetry);
           } else if (s.rfJammer.countermeasureMode === 'gnss_spoofing') {
             renderGNSSSpoofingMonitor(ctx, w, h, t, s.rfJammer, s.telemetry);
           } else if (s.rfJammer.countermeasureMode === 'takeover') {
@@ -143,15 +173,18 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
           ? eoIr.sensorMode === 'eo'
             ? 'Kính ngắm Quang học (EO Daylight)'
             : 'Kính ngắm Hồng ngoại Nhiệt (LWIR)'
-          : rfJammer.countermeasureMode === 'gnss_spoofing'
-            ? 'Giả mạo GNSS L1 (Correlation Capture)'
-            : rfJammer.countermeasureMode === 'takeover'
-              ? 'Chiếm quyền Giao thức (Cyber Takeover)'
-              : 'Phổ Chế áp RF (1.5 – 6.0 GHz)';
+          : subsystem === 'sensor-fusion'
+            ? 'Hợp nhất Cảm biến & Slew-to-Cue'
+            : rfJammer.countermeasureMode === 'gnss_spoofing'
+              ? 'Giả mạo GNSS L1 (Correlation Capture)'
+              : rfJammer.countermeasureMode === 'takeover'
+                ? 'Chiếm quyền Giao thức (Cyber Takeover)'
+                : 'Phổ Chế áp RF (1.5 – 6.0 GHz)';
 
   const rfStatus = RF_STATUS_LABEL[telemetry?.rfSensor.status ?? 'OUT_OF_RANGE'];
   const radarStatus = RADAR_STATUS_LABEL[telemetry?.aesaRadar.status ?? 'OUT_OF_RANGE'];
   const eoirStatus = EOIR_STATUS_LABEL[telemetry?.eoIr.status ?? 'OUT_OF_FOV'];
+  const fusionStatus = FUSION_PHASE_LABEL[telemetry?.sensorFusion.phase ?? 'SEARCHING'];
   const jamStatus = FAILSAFE_LABEL[telemetry?.rfJammer.failSafeState ?? 'NORMAL'];
 
   return (
@@ -169,6 +202,7 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
           {subsystem === 'rf-sensor' && <Radio className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
           {subsystem === 'aesa-radar' && <Radar className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
           {subsystem === 'eo-ir' && <Camera className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+          {subsystem === 'sensor-fusion' && <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
           {subsystem === 'rf-jammer' && rfJammer.countermeasureMode === 'jamming' && (
             <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           )}
@@ -186,9 +220,22 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           <span className="font-mono text-[10px] tabular-nums text-slate-400 whitespace-nowrap">
             {subsystem === 'rf-sensor' && `${rfSensor.scanBandMHz} MHz`}
-            {subsystem === 'aesa-radar' && `${aesaRadar.band}-Band · RCS ${aesaRadar.uavRcsM2.toFixed(3)} m²`}
+            {subsystem === 'aesa-radar' &&
+              `${aesaRadar.band}-Band · ${
+                aesaRadar.arrayConfig === 'rotating-360'
+                  ? `QUAY ${aesaRadar.rotationRpm}RPM`
+                  : aesaRadar.arrayConfig === 'tri-360'
+                    ? '3×120°'
+                    : aesaRadar.arrayConfig === 'quad-360'
+                      ? '4×90°'
+                      : '1×120°'
+              }`}
             {subsystem === 'eo-ir' &&
               `${eoIr.opticalZoom}x · FOV ${telemetry ? telemetry.eoIr.horizontalFovDeg.toFixed(1) : '12.0'}°`}
+            {subsystem === 'sensor-fusion' &&
+              `${telemetry?.sensorFusion.activeSensorCount ?? 0}/3 SENSORS · ${
+                sensorFusion.slewToCueEnabled ? 'SLEW ON' : 'SLEW OFF'
+              }`}
             {subsystem === 'rf-jammer' &&
               (rfJammer.txEnabled
                 ? rfJammer.countermeasureMode === 'gnss_spoofing'
@@ -351,6 +398,34 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
             </div>
             <span className={`font-semibold text-[11px] whitespace-nowrap shrink-0 ${eoirStatus.colorClass}`}>
               {eoirStatus.text}
+            </span>
+          </div>
+        )}
+
+        {subsystem === 'sensor-fusion' && (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 font-mono tabular-nums text-slate-300">
+              <span>
+                Tin cậy:{' '}
+                <strong className="text-emerald-300">
+                  {telemetry ? `${telemetry.sensorFusion.fusedConfidencePct.toFixed(0)}%` : '--'}
+                </strong>
+              </span>
+              <span>
+                CEP:{' '}
+                <strong className="text-sky-300">
+                  {telemetry ? `±${telemetry.sensorFusion.cepErrorM.toFixed(1)}m` : '--'}
+                </strong>
+              </span>
+              <span>
+                Δθ:{' '}
+                <strong className="text-amber-300">
+                  {telemetry ? `${telemetry.sensorFusion.slewErrorDeg.toFixed(1)}°` : '--'}
+                </strong>
+              </span>
+            </div>
+            <span className={`font-semibold text-[11px] whitespace-nowrap shrink-0 ${fusionStatus.colorClass}`}>
+              {fusionStatus.text}
             </span>
           </div>
         )}
@@ -664,6 +739,9 @@ function renderAESARadarScope(
   ctx.lineTo(cx, cy + radius);
   ctx.stroke();
 
+  const sweepAz = telem ? telem.aesaRadar.scanAzimuthDeg : (t * 140) % 360;
+  const sweepRad = ((sweepAz - 90) * Math.PI) / 180;
+
   if (params.arrayConfig === 'single-120') {
     const startRad = ((params.arrayAzimuthDeg - 60 - 90) * Math.PI) / 180;
     const endRad = ((params.arrayAzimuthDeg + 60 - 90) * Math.PI) / 180;
@@ -671,12 +749,34 @@ function renderAESARadarScope(
     ctx.moveTo(cx, cy);
     ctx.arc(cx, cy, radius, startRad, endRad);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
     ctx.fill();
+  } else if (params.arrayConfig === 'rotating-360') {
+    const startRad = ((sweepAz - 60 - 90) * Math.PI) / 180;
+    const endRad = ((sweepAz + 60 - 90) * Math.PI) / 180;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, radius, startRad, endRad);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.18)';
+    ctx.fill();
+  } else if (params.arrayConfig === 'tri-360' || params.arrayConfig === 'quad-360') {
+    const faces = params.arrayConfig === 'tri-360' ? 3 : 4;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.35)';
+    ctx.setLineDash([2, 3]);
+    ctx.lineWidth = 1;
+    for (let i = 0; i < faces; i++) {
+      const divAz = (360 / faces) * i + 180 / faces;
+      const divRad = ((divAz - 90) * Math.PI) / 180;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(divRad) * radius, cy + Math.sin(divRad) * radius);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
-  const sweepAz = telem ? telem.aesaRadar.scanAzimuthDeg : (t * 140) % 360;
-  const sweepRad = ((sweepAz - 90) * Math.PI) / 180;
   ctx.beginPath();
   ctx.moveTo(cx, cy);
   ctx.arc(cx, cy, radius, sweepRad - 0.35, sweepRad);
@@ -1527,4 +1627,236 @@ function renderTakeoverMonitor(
         ? 'CMD: ÁP GIẢI VỀ VÙNG AN TOÀN (H)'
         : `CMD: LÁI THỦ CÔNG (${params.takeoverManualAzDeg}° / ${params.takeoverManualDistM}m / H=${params.takeoverManualAltM}m)`;
   ctx.fillText(cmdLabel, 12, h - 8);
+}
+
+/* ============================================================================
+ * CANVAS 2D RENDERER 6: MULTI-SENSOR FUSION & SLEW-TO-CUE TACTICAL SCOPE
+ * ============================================================================ */
+
+function renderSensorFusionScope(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  t: number,
+  fusion: SensorFusionParams,
+  aesa: AESARadarParams,
+  telem: SimulationTelemetry | null
+) {
+  ctx.fillStyle = '#050a14';
+  ctx.fillRect(0, 0, w, h);
+
+  const splitX = Math.floor(w * 0.45);
+  const cx = splitX * 0.5;
+  const cy = h * 0.52;
+  const radius = Math.min(cx - 12, cy - 14);
+
+  // Left: Multi-Sensor Tactical Fusion Scope
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fillStyle = '#040e1a';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.18)';
+  ctx.lineWidth = 1;
+  for (const frac of [0.33, 0.66]) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius * frac, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(cx - radius, cy);
+  ctx.lineTo(cx + radius, cy);
+  ctx.moveTo(cx, cy - radius);
+  ctx.lineTo(cx, cy + radius);
+  ctx.stroke();
+
+  const ft = telem?.sensorFusion;
+  const maxR = ft?.activeMaxRangeM ?? 1200;
+
+  // Radar sweep arc when enabled
+  if (fusion.enableRadar) {
+    const sweepAz = telem ? telem.aesaRadar.scanAzimuthDeg : (t * aesa.rotationRpm * 6) % 360;
+    const sweepRad = ((sweepAz - 90) * Math.PI) / 180;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, radius, sweepRad - 0.35, sweepRad);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
+    ctx.fill();
+  }
+
+  // EO/IR Camera FOV Wedge slewing in real time!
+  if (fusion.enableEOIR && telem) {
+    const gimAz = ft?.gimbalAzimuthDeg ?? 0;
+    const halfFov = Math.max(6, (telem.eoIr.horizontalFovDeg || 18) * 0.5);
+    const startRad = ((gimAz - halfFov - 90) * Math.PI) / 180;
+    const endRad = ((gimAz + halfFov - 90) * Math.PI) / 180;
+    const eoR = Math.min(radius, (telem.eoIr.maxIdentificationRangeM / maxR) * radius);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, Math.max(radius * 0.42, eoR), startRad, endRad);
+    ctx.closePath();
+    ctx.fillStyle = ft?.contributingSensors.eoir
+      ? 'rgba(251, 146, 60, 0.28)'
+      : 'rgba(56, 189, 248, 0.22)';
+    ctx.fill();
+    ctx.strokeStyle = ft?.contributingSensors.eoir ? '#fb923c' : '#38bdf8';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  // Slew-to-Cue dashed vector + Fused UAV Track + Shrinking CEP Covariance Circle
+  if (ft && telem) {
+    const uNorm = Math.min(0.92, ft.uavDistanceM / maxR);
+    const uRad = ((ft.uavAzimuthDeg - 90) * Math.PI) / 180;
+    const ux = cx + Math.cos(uRad) * radius * uNorm;
+    const uy = cy + Math.sin(uRad) * radius * uNorm;
+
+    if (ft.cueAzimuthDeg !== null && fusion.slewToCueEnabled) {
+      ctx.save();
+      ctx.strokeStyle = ft.phase === 'FUSED_CONFIRMED' ? '#34d399' : '#facc15';
+      ctx.setLineDash([3, 2]);
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(ux, uy);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // CEP error uncertainty ring around target
+    if (ft.activeSensorCount > 0) {
+      const cepPx = Math.max(4.5, Math.min(18, (ft.cepErrorM / 40) * 16));
+      ctx.beginPath();
+      ctx.arc(ux, uy, cepPx, 0, Math.PI * 2);
+      ctx.strokeStyle =
+        ft.phase === 'FUSED_CONFIRMED'
+          ? 'rgba(52, 211, 153, 0.85)'
+          : ft.phase === 'OPTICAL_LOCK'
+            ? 'rgba(56, 189, 248, 0.85)'
+            : 'rgba(250, 204, 21, 0.85)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = ft.phase === 'FUSED_CONFIRMED' ? '#34d399' : '#ef4444';
+    ctx.beginPath();
+    ctx.arc(ux, uy, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Pilot marker if Remote ID decoded in fusion
+    if (ft.pilotGeolocated) {
+      const pNorm = Math.min(0.92, telem.rfSensor.remoteId.pilotDistanceM / maxR);
+      const pRad = ((telem.rfSensor.remoteId.pilotAzimuthDeg - 90) * Math.PI) / 180;
+      const px = cx + Math.cos(pRad) * radius * pNorm;
+      const py = cy + Math.sin(pRad) * radius * pNorm;
+      ctx.fillStyle = '#34d399';
+      ctx.fillRect(px - 2.5, py - 2.5, 5, 5);
+    }
+  }
+
+  ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillText('FUSION', 7, 12);
+
+  // Vertical divider
+  ctx.strokeStyle = 'rgba(51, 65, 85, 0.75)';
+  ctx.beginPath();
+  ctx.moveTo(splitX, 6);
+  ctx.lineTo(splitX, h - 6);
+  ctx.stroke();
+
+  // Right: Slew-to-Cue Pipeline & Fused Confidence Telemetry
+  const rx = splitX + 10;
+  const rw = w - rx - 10;
+
+  ctx.font = 'bold 9px "JetBrains Mono", monospace';
+  ctx.fillStyle = '#bae6fd';
+  ctx.fillText('SLEW-TO-CUE PIPELINE', rx, 16);
+
+  const rfOn = Boolean(ft?.contributingSensors.rf);
+  const radOn = Boolean(ft?.contributingSensors.radar);
+  const eoOn = Boolean(ft?.contributingSensors.eoir);
+
+  // 3 compact sensor status pills (canvas boxes)
+  const boxW = Math.floor((rw - 8) / 3);
+  const sensors = [
+    { label: ft?.contributingSensors.remoteId ? 'RF+RID' : 'RF DF', on: rfOn, col: '#22d3ee' },
+    { label: 'AESA', on: radOn, col: '#34d399' },
+    { label: `EO/IR`, on: eoOn, col: '#fb923c' },
+  ];
+  sensors.forEach((s, idx) => {
+    const bx = rx + idx * (boxW + 4);
+    const by = 24;
+    ctx.fillStyle = s.on ? 'rgba(15, 23, 42, 0.92)' : 'rgba(15, 23, 42, 0.55)';
+    ctx.fillRect(bx, by, boxW, 20);
+    ctx.strokeStyle = s.on ? s.col : 'rgba(71, 85, 105, 0.5)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx, by, boxW, 20);
+    ctx.fillStyle = s.on ? s.col : '#64748b';
+    ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
+    ctx.fillText(s.label, bx + 5, by + 13);
+  });
+
+  // Animated Cue -> Slew -> Optical Lock flow bar
+  const flowY = 58;
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.6)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(rx, flowY);
+  ctx.lineTo(rx + rw, flowY);
+  ctx.stroke();
+
+  if (ft && ft.cueSource !== 'NONE' && fusion.slewToCueEnabled) {
+    const pulseX = rx + ((t * 95) % rw);
+    ctx.fillStyle = ft.phase === 'FUSED_CONFIRMED' ? '#34d399' : '#facc15';
+    ctx.beginPath();
+    ctx.arc(pulseX, flowY, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.font = '8.5px "JetBrains Mono", monospace';
+  ctx.fillStyle = '#94a3b8';
+  const cueTag =
+    ft?.cueSource === 'FUSED_RF_RADAR'
+      ? 'CUE: RF + AESA → EO/IR'
+      : ft?.cueSource === 'AESA_RADAR'
+        ? 'CUE: AESA → EO/IR'
+        : ft?.cueSource === 'RF_REMOTE_ID'
+          ? 'CUE: REMOTE ID → EO/IR'
+          : ft?.cueSource === 'RF_DF'
+            ? 'CUE: RF DF → EO/IR'
+            : fusion.slewToCueEnabled
+              ? 'CUE: ĐANG CHỜ TÍN HIỆU'
+              : 'SLEW-TO-CUE: TẮT (QUÉT TỰ DO)';
+  ctx.fillText(cueTag, rx, 73);
+
+  // Confidence bar
+  const confPct = ft?.fusedConfidencePct ?? 0;
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText(`ĐỘ TIN CẬY HỢP NHẤT: ${confPct.toFixed(1)}%`, rx, 91);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(rx, 96, rw, 8);
+  ctx.fillStyle =
+    confPct >= 90 ? '#10b981' : confPct >= 70 ? '#38bdf8' : confPct > 0 ? '#f59e0b' : '#334155';
+  ctx.fillRect(rx, 96, (rw * Math.min(100, confPct)) / 100, 8);
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.7)';
+  ctx.strokeRect(rx, 96, rw, 8);
+
+  // Bottom track diagnostics
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillText(
+    `AI: ${ft?.aiClassification ?? '--'}`,
+    rx,
+    120
+  );
+  ctx.fillStyle = '#7dd3fc';
+  ctx.fillText(
+    `GIMBAL ${Math.round(ft?.gimbalAzimuthDeg ?? 0).toString().padStart(3, '0')}° / EL ${Math.round(ft?.gimbalElevationDeg ?? 0)}° · ${ft?.effectiveZoom ?? 12}x`,
+    rx,
+    136
+  );
 }

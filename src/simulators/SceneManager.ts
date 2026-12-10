@@ -9,6 +9,7 @@ import type {
   MapLayerType,
   RFJammerParams,
   RFSensorParams,
+  SensorFusionParams,
   SimulationTelemetry,
   StationCoords,
   SubsystemId,
@@ -22,6 +23,8 @@ import {
   computeEOIRPhysics,
   computeRFJammerPhysics,
   computeRFSensorPhysics,
+  computeSensorFusionCue,
+  computeSensorFusionPhysics,
   getAESARadarDomeMetrics,
   getEOIRMetrics,
   getRFJammerMetrics,
@@ -63,6 +66,7 @@ export interface SceneConfigState {
   aesaRadar: AESARadarParams;
   eoIr: EOIRCameraParams;
   rfJammer: RFJammerParams;
+  sensorFusion: SensorFusionParams;
 }
 
 interface BirdAgent {
@@ -192,6 +196,8 @@ export class SceneManager {
   private pilotLinkLine!: THREE.Line;
   private remoteIdPilotLine!: THREE.Line;
   private remoteIdPilotRing!: THREE.Mesh;
+  private fusionCueHandoffLine!: THREE.Line;
+  private fusionTrackRing!: THREE.Mesh;
   private cyberCommandLine!: THREE.Line;
   private spoofGuideLine!: THREE.Line;
 
@@ -794,6 +800,37 @@ export class SceneManager {
     );
     this.eoIrLrfLine.visible = false;
     this.scene.add(this.eoIrLrfLine);
+
+    /* ----- 5. Sensor Fusion Slew-to-Cue Handoff Bus + Fused Track Reticle ----- */
+    this.fusionCueHandoffLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(),
+        new THREE.Vector3(),
+        new THREE.Vector3(),
+      ]),
+      new THREE.LineBasicMaterial({
+        color: 0xfacc15,
+        transparent: true,
+        opacity: 0.92,
+      })
+    );
+    this.fusionCueHandoffLine.visible = false;
+    this.fusionCueHandoffLine.renderOrder = 8;
+    this.scene.add(this.fusionCueHandoffLine);
+
+    this.fusionTrackRing = new THREE.Mesh(
+      new THREE.RingGeometry(1.9, 2.3, 4),
+      new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      })
+    );
+    this.fusionTrackRing.visible = false;
+    this.fusionTrackRing.renderOrder = 8;
+    this.scene.add(this.fusionTrackRing);
   }
 
   private setupUAVAndBirds() {
@@ -979,7 +1016,9 @@ export class SceneManager {
           ? this.config.aesaRadar.uavOrbitDistanceM
           : this.config.subsystem === 'eo-ir'
             ? this.config.eoIr.uavOrbitDistanceM
-            : 420;
+            : this.config.subsystem === 'sensor-fusion'
+              ? this.config.sensorFusion.uavOrbitDistanceM
+              : 420;
     const altM =
       this.config.subsystem === 'rf-sensor'
         ? this.config.rfSensor.uavAltitudeM
@@ -987,7 +1026,9 @@ export class SceneManager {
           ? this.config.aesaRadar.uavAltitudeM
           : this.config.subsystem === 'eo-ir'
             ? this.config.eoIr.uavAltitudeM
-            : 95;
+            : this.config.subsystem === 'sensor-fusion'
+              ? this.config.sensorFusion.uavAltitudeM
+              : 95;
     const rU = orbitM * UNITS_PER_METER;
     this.uavPosU.set(Math.sin(this.uavOrbitAngleRad) * rU, altM * UNITS_PER_METER, -Math.cos(this.uavOrbitAngleRad) * rU);
     this.uavPrevPosU.copy(this.uavPosU);
@@ -1000,38 +1041,59 @@ export class SceneManager {
   private applyConfig(cfg: SceneConfigState, immediate = false) {
     const dur = immediate ? 0.01 : 0.65;
 
-    // 1. Toggle Equipment Visibility by Active Subsystem
+    // 1. Toggle Equipment Visibility & Multi-Sensor Tactical Layout by Active Subsystem
     const isRF = cfg.subsystem === 'rf-sensor';
     const isAESA = cfg.subsystem === 'aesa-radar';
     const isEOIR = cfg.subsystem === 'eo-ir';
     const isJammer = cfg.subsystem === 'rf-jammer';
+    const isFusion = cfg.subsystem === 'sensor-fusion';
 
-    this.rfSensorRig.group.visible = isRF;
-    this.rfDomeGroup.visible = isRF;
-    if (!isRF) {
+    const showRF = isRF || (isFusion && cfg.sensorFusion.enableRF);
+    const showAESA = isAESA || (isFusion && cfg.sensorFusion.enableRadar);
+    const showEOIR = isEOIR || (isFusion && cfg.sensorFusion.enableEOIR);
+    const showVols = !isFusion || cfg.sensorFusion.showCoverageVolumes;
+
+    // In Sensor Fusion mode, deploy all 3 detection sensors on a co-located multi-sensor tactical pad
+    const rfBasePos = isFusion ? { x: -5.2, z: -2.4 } : { x: 0, z: 0 };
+    const eoirBasePos = isFusion ? { x: 5.2, z: -2.4 } : { x: 0, z: 0 };
+    this.rfSensorRig.group.position.set(rfBasePos.x, 0, rfBasePos.z);
+    this.rfDomeGroup.position.set(rfBasePos.x, 0.08, rfBasePos.z);
+    this.eoIrRig.group.position.set(eoirBasePos.x, 0, eoirBasePos.z);
+    this.eoIrFrustumPivot.position.set(eoirBasePos.x, 4.5, eoirBasePos.z);
+    this.aesaRadarRig.group.position.set(0, 0, 0);
+    this.aesaDomeGroup.position.set(0, 0.08, 0);
+
+    this.rfSensorRig.group.visible = showRF;
+    this.rfDomeGroup.visible = showRF && showVols;
+    if (!showRF) {
       this.dfBearingLine.visible = false;
       this.remoteIdPilotLine.visible = false;
       this.remoteIdPilotRing.visible = false;
     }
 
-    this.aesaRadarRig.group.visible = isAESA;
-    this.aesaDomeGroup.visible = isAESA;
-    this.birdsGroup.visible = isAESA && cfg.aesaRadar.enableBirds;
-    for (const b of this.pencilBeams) b.visible = isAESA;
-    if (!isAESA) {
+    this.aesaRadarRig.group.visible = showAESA;
+    this.aesaDomeGroup.visible = showAESA && showVols;
+    this.birdsGroup.visible = showAESA && cfg.aesaRadar.enableBirds;
+    for (const b of this.pencilBeams) b.visible = showAESA;
+    if (!showAESA) {
       this.trackingBeamMesh.visible = false;
       this.trackingLockRing.visible = false;
     }
 
-    this.eoIrRig.group.visible = isEOIR;
-    this.eoIrFrustumPivot.visible = isEOIR;
-    if (!isEOIR) this.eoIrLrfLine.visible = false;
+    this.eoIrRig.group.visible = showEOIR;
+    this.eoIrFrustumPivot.visible = showEOIR;
+    if (!showEOIR) this.eoIrLrfLine.visible = false;
+
+    if (!isFusion) {
+      this.fusionCueHandoffLine.visible = false;
+      this.fusionTrackRing.visible = false;
+    }
 
     this.rfJammerRig.group.visible = isJammer;
     if (isJammer) {
       this.pilotStationGroup.visible = true;
       this.pilotLinkLine.visible = true;
-    } else if (!isRF) {
+    } else if (!showRF) {
       this.pilotStationGroup.visible = false;
       this.pilotLinkLine.visible = false;
     }
@@ -1120,17 +1182,27 @@ export class SceneManager {
       ease: 'power2.out',
     });
 
-    // 4. Subsystem 2: AESA Radar 3D Dome & Phased Array Morphing (GSAP)
-    this.aesaRadarRig.singleFaceGroup.visible = cfg.aesaRadar.arrayConfig === 'single-120';
-    this.aesaRadarRig.quadFaceGroup.visible = cfg.aesaRadar.arrayConfig === 'quad-360';
-    gsap.to(this.aesaRadarRig.singleFaceGroup.rotation, {
-      y: -THREE.MathUtils.degToRad(cfg.aesaRadar.arrayAzimuthDeg),
-      duration: dur,
-      ease: 'power2.out',
-    });
+    // 4. Subsystem 2: AESA Radar 3D Dome & Phased Array Morphing (1-face / Rotating 360° / 3-face / 4-face)
+    const aesaCfg = cfg.aesaRadar.arrayConfig;
+    const isSingleOrRotating = aesaCfg === 'single-120' || aesaCfg === 'rotating-360';
+    this.aesaRadarRig.singleFaceGroup.visible = isSingleOrRotating;
+    this.aesaRadarRig.triFaceGroup.visible = aesaCfg === 'tri-360';
+    this.aesaRadarRig.quadFaceGroup.visible = aesaCfg === 'quad-360';
+
+    if (aesaCfg === 'rotating-360') {
+      // Kill static GSAP rotation tweens so updateSimulation drives smooth mechanical rotation
+      gsap.killTweensOf(this.aesaRadarRig.singleFaceGroup.rotation);
+      gsap.killTweensOf(this.aesaDomeGroup.rotation);
+    } else {
+      gsap.to(this.aesaRadarRig.singleFaceGroup.rotation, {
+        y: -THREE.MathUtils.degToRad(cfg.aesaRadar.arrayAzimuthDeg),
+        duration: dur,
+        ease: 'power2.out',
+      });
+    }
 
     const aesaMetrics = getAESARadarDomeMetrics(cfg.aesaRadar);
-    const aesaSpan = cfg.aesaRadar.arrayConfig === 'quad-360' ? 360 : 120;
+    const aesaSpan = isSingleOrRotating ? 120 : 360;
     const nextAesaKey = `${Math.round(aesaMetrics.coneOfSilenceHalfAngleDeg)}_${aesaSpan}`;
     if (nextAesaKey !== this.aesaDomeKey) {
       this.aesaDomeKey = nextAesaKey;
@@ -1150,11 +1222,13 @@ export class SceneManager {
       duration: dur,
       ease: 'power2.out',
     });
-    gsap.to(this.aesaDomeGroup.rotation, {
-      y: cfg.aesaRadar.arrayConfig === 'single-120' ? -THREE.MathUtils.degToRad(cfg.aesaRadar.arrayAzimuthDeg) : 0,
-      duration: dur,
-      ease: 'power2.out',
-    });
+    if (aesaCfg !== 'rotating-360') {
+      gsap.to(this.aesaDomeGroup.rotation, {
+        y: aesaCfg === 'single-120' ? -THREE.MathUtils.degToRad(cfg.aesaRadar.arrayAzimuthDeg) : 0,
+        duration: dur,
+        ease: 'power2.out',
+      });
+    }
 
     // 4B. Subsystem 3: EO/IR Optical & Thermal Frustum Morphing (GSAP)
     const eoMetrics = getEOIRMetrics(cfg.eoIr);
@@ -1199,9 +1273,9 @@ export class SceneManager {
     const jamMetrics = getRFJammerMetrics(cfg.rfJammer);
     const jamRangeU = jamMetrics.effectiveRangeM * UNITS_PER_METER;
 
-    // Position Pilot Station smoothly (arbitrary map-placed azimuth & distance in both RF Sensor & Jammer)
-    const pilotAz = isRF ? cfg.rfSensor.pilotAzimuthDeg : cfg.rfJammer.pilotAzimuthDeg;
-    const pilotDistM = isRF ? cfg.rfSensor.pilotDistanceM : cfg.rfJammer.pilotDistanceM;
+    // Position Pilot Station smoothly (arbitrary map-placed azimuth & distance in RF Sensor, Fusion & Jammer)
+    const pilotAz = isRF || isFusion ? cfg.rfSensor.pilotAzimuthDeg : cfg.rfJammer.pilotAzimuthDeg;
+    const pilotDistM = isRF || isFusion ? cfg.rfSensor.pilotDistanceM : cfg.rfJammer.pilotDistanceM;
     const pilotXZ = azimuthToXZ(pilotAz, pilotDistM * UNITS_PER_METER);
     gsap.to(this.pilotStationGroup.position, {
       x: pilotXZ.x,
@@ -1442,6 +1516,8 @@ export class SceneManager {
       z: this.pilotStationGroup.position.z * METERS_PER_UNIT,
     };
 
+    const isFusion = cfg.subsystem === 'sensor-fusion';
+
     // Advance nominal orbit or hold exact map-placed UAV coordinates when not overridden by Soft-Kill Countermeasure
     if (cfg.subsystem !== 'rf-jammer' || !this.jammerUavOverride) {
       const targetAltM =
@@ -1451,7 +1527,9 @@ export class SceneManager {
             ? cfg.aesaRadar.uavAltitudeM
             : cfg.subsystem === 'eo-ir'
               ? cfg.eoIr.uavAltitudeM
-              : 95;
+              : isFusion
+                ? cfg.sensorFusion.uavAltitudeM
+                : 95;
       const targetAltU = targetAltM * UNITS_PER_METER;
 
       let desiredX: number;
@@ -1468,7 +1546,9 @@ export class SceneManager {
               ? cfg.aesaRadar.uavOrbitDistanceM
               : cfg.subsystem === 'eo-ir'
                 ? cfg.eoIr.uavOrbitDistanceM
-                : 430;
+                : isFusion
+                  ? cfg.sensorFusion.uavOrbitDistanceM
+                  : 430;
         const targetRadiusU = targetOrbitM * UNITS_PER_METER;
 
         const angularSpd = Math.min(0.55, Math.max(0.14, 18 / Math.max(80, targetOrbitM)));
@@ -1486,51 +1566,12 @@ export class SceneManager {
       this.uavPosU.z += (desiredZ - this.uavPosU.z) * dampK;
     }
 
-    // Update EO/IR Gimbal Pan-Tilt Tracking
+    // Live UAV coordinates in real meters
     const uavAzNowDeg = xzToAzimuthDeg(this.uavPosU.x, this.uavPosU.z);
     const uavHorizU = Math.max(0.5, Math.hypot(this.uavPosU.x, this.uavPosU.z));
     const uavElevFromEOIRDeg = THREE.MathUtils.radToDeg(Math.atan2(this.uavPosU.y - 4.5, uavHorizU));
     const uavElevFromJammerDeg = THREE.MathUtils.radToDeg(Math.atan2(this.uavPosU.y - 3.83, uavHorizU));
 
-    if (cfg.eoIr.autoTrack && !losCheck.isNLOS) {
-      const diffAz = ((uavAzNowDeg - this.eoIrCurrentAzDeg + 540) % 360) - 180;
-      this.eoIrCurrentAzDeg = normalizeAngleDeg(this.eoIrCurrentAzDeg + diffAz * Math.min(1, dt * 8));
-      this.eoIrCurrentElevDeg += (uavElevFromEOIRDeg - this.eoIrCurrentElevDeg) * Math.min(1, dt * 8);
-    } else if (!cfg.eoIr.autoTrack) {
-      const diffAz = ((cfg.eoIr.manualAzimuthDeg - this.eoIrCurrentAzDeg + 540) % 360) - 180;
-      this.eoIrCurrentAzDeg = normalizeAngleDeg(this.eoIrCurrentAzDeg + diffAz * Math.min(1, dt * 7));
-      this.eoIrCurrentElevDeg +=
-        (cfg.eoIr.manualElevationDeg - this.eoIrCurrentElevDeg) * Math.min(1, dt * 7);
-    }
-
-    const eoPanRad = -THREE.MathUtils.degToRad(this.eoIrCurrentAzDeg);
-    const eoTiltRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(this.eoIrCurrentElevDeg, -12, 78));
-    this.eoIrRig.panGroup.rotation.y = eoPanRad;
-    this.eoIrRig.tiltGroup.rotation.x = eoTiltRad;
-    this.eoIrFrustumPivot.rotation.order = 'YXZ';
-    this.eoIrFrustumPivot.rotation.y = eoPanRad;
-    this.eoIrFrustumPivot.rotation.x = eoTiltRad;
-
-    // Update Jammer Aim Azimuth/Elevation (Auto-Track vs Manual)
-    if (cfg.rfJammer.autoTrack) {
-      const diff = ((uavAzNowDeg - this.jammerCurrentAimAzDeg + 540) % 360) - 180;
-      this.jammerCurrentAimAzDeg = normalizeAngleDeg(this.jammerCurrentAimAzDeg + diff * Math.min(1, dt * 6));
-      this.jammerCurrentAimElevDeg += (uavElevFromJammerDeg - this.jammerCurrentAimElevDeg) * Math.min(1, dt * 6);
-    } else {
-      const diff = ((cfg.rfJammer.manualAzimuthDeg - this.jammerCurrentAimAzDeg + 540) % 360) - 180;
-      this.jammerCurrentAimAzDeg = normalizeAngleDeg(this.jammerCurrentAimAzDeg + diff * Math.min(1, dt * 7));
-      this.jammerCurrentAimElevDeg += (10 - this.jammerCurrentAimElevDeg) * Math.min(1, dt * 5);
-    }
-
-    const panRad = -THREE.MathUtils.degToRad(this.jammerCurrentAimAzDeg);
-    const tiltRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(this.jammerCurrentAimElevDeg, -10, 68));
-    this.rfJammerRig.panGroup.rotation.y = panRad;
-    this.rfJammerRig.tiltGroup.rotation.x = tiltRad;
-    this.jammerDirBeamPivot.rotation.order = 'YXZ';
-    this.jammerDirBeamPivot.rotation.y = panRad;
-    this.jammerDirBeamPivot.rotation.x = tiltRad;
-
-    // Evaluate all 4 physics models with live UAV meters coordinates
     const uavPosMeters = {
       x: this.uavPosU.x * METERS_PER_UNIT,
       y: this.uavPosU.y * METERS_PER_UNIT,
@@ -1547,6 +1588,7 @@ export class SceneManager {
         ? xzToAzimuthDeg(velDx, velDz)
         : normalizeAngleDeg(uavAzNowDeg + 90);
 
+    // 3A. Evaluate RF Sensor & AESA Radar first (needed both standalone and as Sensor Fusion cue sources)
     const rfTelem = computeRFSensorPhysics(
       cfg.rfSensor,
       uavPosMeters,
@@ -1557,17 +1599,13 @@ export class SceneManager {
       uavHeadingDeg,
       cfg.eoIr.targetUavType
     );
-    const eoIrTelem = computeEOIRPhysics(
-      cfg.eoIr,
-      uavPosMeters,
-      this.eoIrCurrentAzDeg,
-      this.eoIrCurrentElevDeg,
-      losCheck.isNLOS
-    );
 
-    // Update Clutter Birds
+    // Update Clutter Birds when AESA Radar is visible
     const birdBlips: BirdBlip[] = [];
-    if (cfg.subsystem === 'aesa-radar' && cfg.aesaRadar.enableBirds) {
+    if (
+      (cfg.subsystem === 'aesa-radar' || (isFusion && cfg.sensorFusion.enableRadar)) &&
+      cfg.aesaRadar.enableBirds
+    ) {
       for (let i = 0; i < this.birdAgents.length; i++) {
         const b = this.birdAgents[i];
         b.angle += dt * b.angularSpeed;
@@ -1593,7 +1631,18 @@ export class SceneManager {
       }
     }
 
-    const scanAzimuthDeg = normalizeAngleDeg(this.elapsedSec * 140);
+    // Rotating 360° mechanical radar sweep (RPM * 360 / 60 = RPM * 6 deg/s) vs electronic scan
+    const isRotatingRadar = cfg.aesaRadar.arrayConfig === 'rotating-360';
+    const scanAzimuthDeg = isRotatingRadar
+      ? normalizeAngleDeg(this.elapsedSec * cfg.aesaRadar.rotationRpm * 6)
+      : normalizeAngleDeg(this.elapsedSec * 140);
+
+    if (isRotatingRadar) {
+      const rotY = -THREE.MathUtils.degToRad(scanAzimuthDeg);
+      this.aesaRadarRig.singleFaceGroup.rotation.y = rotY;
+      this.aesaDomeGroup.rotation.y = rotY;
+    }
+
     const aesaTelem = computeAESARadarPhysics(
       cfg.aesaRadar,
       uavPosMeters,
@@ -1601,6 +1650,109 @@ export class SceneManager {
       losCheck.isNLOS,
       scanAzimuthDeg,
       birdBlips
+    );
+
+    // 3B. Compute Sensor Fusion Cue & Drive EO/IR Gimbal (Slew-to-Cue vs Standalone EO/IR)
+    const fusionCue = computeSensorFusionCue(cfg.sensorFusion, rfTelem, aesaTelem, this.elapsedSec);
+    let effectiveFusionZoom = cfg.eoIr.opticalZoom;
+
+    if (isFusion) {
+      if (
+        cfg.sensorFusion.enableEOIR &&
+        cfg.sensorFusion.slewToCueEnabled &&
+        fusionCue.cueAzimuthDeg !== null &&
+        fusionCue.cueElevationDeg !== null
+      ) {
+        // Slew-to-Cue servo actuation: high-speed pan-tilt directly onto RF/Radar cue coordinates
+        const diffAz = ((fusionCue.cueAzimuthDeg - this.eoIrCurrentAzDeg + 540) % 360) - 180;
+        const maxPanStep = 82 * dt;
+        const panStep = THREE.MathUtils.clamp(diffAz * Math.min(1, dt * 7.5), -maxPanStep, maxPanStep);
+        this.eoIrCurrentAzDeg = normalizeAngleDeg(this.eoIrCurrentAzDeg + panStep);
+
+        const diffEl = fusionCue.cueElevationDeg - this.eoIrCurrentElevDeg;
+        const maxTiltStep = 60 * dt;
+        const tiltStep = THREE.MathUtils.clamp(diffEl * Math.min(1, dt * 7.5), -maxTiltStep, maxTiltStep);
+        this.eoIrCurrentElevDeg += tiltStep;
+
+        if (cfg.sensorFusion.autoOpticalZoom && fusionCue.cueRangeM !== null) {
+          effectiveFusionZoom = Math.round(
+            THREE.MathUtils.clamp(fusionCue.cueRangeM / 42, 4, 40)
+          );
+        }
+      } else {
+        // Uncued optical patrol sweep when Slew-to-Cue is OFF or no sensor cue is present
+        this.eoIrCurrentAzDeg = normalizeAngleDeg(this.eoIrCurrentAzDeg + 20 * dt);
+        this.eoIrCurrentElevDeg += (14 - this.eoIrCurrentElevDeg) * Math.min(1, dt * 4);
+      }
+
+      // Dynamically resize EO/IR 3D optical frustum to match live fusion auto-zoom
+      const liveEoMetrics = getEOIRMetrics({ ...cfg.eoIr, opticalZoom: effectiveFusionZoom });
+      const liveRangeU = liveEoMetrics.maxIdentificationRangeM * UNITS_PER_METER;
+      const liveHalfH = Math.tan(THREE.MathUtils.degToRad(liveEoMetrics.horizontalFovDeg / 2)) * liveRangeU;
+      const liveHalfV = Math.tan(THREE.MathUtils.degToRad(liveEoMetrics.verticalFovDeg / 2)) * liveRangeU;
+      const zLerp = Math.min(1, dt * 6);
+      this.eoIrFrustumFill.scale.lerp(this._targetV.set(liveHalfH, liveHalfV, liveRangeU), zLerp);
+      this.eoIrFrustumEdges.scale.copy(this.eoIrFrustumFill.scale);
+    } else if (cfg.eoIr.autoTrack && !losCheck.isNLOS) {
+      const diffAz = ((uavAzNowDeg - this.eoIrCurrentAzDeg + 540) % 360) - 180;
+      this.eoIrCurrentAzDeg = normalizeAngleDeg(this.eoIrCurrentAzDeg + diffAz * Math.min(1, dt * 8));
+      this.eoIrCurrentElevDeg += (uavElevFromEOIRDeg - this.eoIrCurrentElevDeg) * Math.min(1, dt * 8);
+    } else if (!cfg.eoIr.autoTrack) {
+      const diffAz = ((cfg.eoIr.manualAzimuthDeg - this.eoIrCurrentAzDeg + 540) % 360) - 180;
+      this.eoIrCurrentAzDeg = normalizeAngleDeg(this.eoIrCurrentAzDeg + diffAz * Math.min(1, dt * 7));
+      this.eoIrCurrentElevDeg +=
+        (cfg.eoIr.manualElevationDeg - this.eoIrCurrentElevDeg) * Math.min(1, dt * 7);
+    }
+
+    const eoPanRad = -THREE.MathUtils.degToRad(this.eoIrCurrentAzDeg);
+    const eoTiltRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(this.eoIrCurrentElevDeg, -12, 86));
+    this.eoIrRig.panGroup.rotation.y = eoPanRad;
+    this.eoIrRig.tiltGroup.rotation.x = eoTiltRad;
+    this.eoIrFrustumPivot.rotation.order = 'YXZ';
+    this.eoIrFrustumPivot.rotation.y = eoPanRad;
+    this.eoIrFrustumPivot.rotation.x = eoTiltRad;
+
+    // Update Jammer Aim Azimuth/Elevation (Auto-Track vs Manual)
+    if (cfg.rfJammer.autoTrack) {
+      const diff = ((uavAzNowDeg - this.jammerCurrentAimAzDeg + 540) % 360) - 180;
+      this.jammerCurrentAimAzDeg = normalizeAngleDeg(this.jammerCurrentAimAzDeg + diff * Math.min(1, dt * 6));
+      this.jammerCurrentAimElevDeg += (uavElevFromJammerDeg - this.jammerCurrentAimElevDeg) * Math.min(1, dt * 6);
+    } else {
+      const diff = ((cfg.rfJammer.manualAzimuthDeg - this.jammerCurrentAimAzDeg + 540) % 360) - 180;
+      this.jammerCurrentAimAzDeg = normalizeAngleDeg(this.jammerCurrentAimAzDeg + diff * Math.min(1, dt * 7));
+      this.jammerCurrentAimElevDeg += (10 - this.jammerCurrentAimElevDeg) * Math.min(1, dt * 5);
+    }
+
+    const panRad = -THREE.MathUtils.degToRad(this.jammerCurrentAimAzDeg);
+    const tiltRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(this.jammerCurrentAimElevDeg, -10, 82));
+    this.rfJammerRig.panGroup.rotation.y = panRad;
+    this.rfJammerRig.tiltGroup.rotation.x = tiltRad;
+    this.jammerDirBeamPivot.rotation.order = 'YXZ';
+    this.jammerDirBeamPivot.rotation.y = panRad;
+    this.jammerDirBeamPivot.rotation.x = tiltRad;
+
+    const effectiveEoIrParams = isFusion
+      ? { ...cfg.eoIr, opticalZoom: effectiveFusionZoom }
+      : cfg.eoIr;
+    const eoIrTelem = computeEOIRPhysics(
+      effectiveEoIrParams,
+      uavPosMeters,
+      this.eoIrCurrentAzDeg,
+      this.eoIrCurrentElevDeg,
+      losCheck.isNLOS
+    );
+
+    const fusionTelem = computeSensorFusionPhysics(
+      cfg.sensorFusion,
+      fusionCue,
+      rfTelem,
+      aesaTelem,
+      eoIrTelem,
+      this.eoIrCurrentAzDeg,
+      this.eoIrCurrentElevDeg,
+      effectiveFusionZoom,
+      uavPosMeters,
+      uavSpeedMs
     );
 
     // Advance Protocol Takeover handshake progress when conditions hold
@@ -1761,6 +1913,17 @@ export class SceneManager {
           : eoIrTelem.status === 'RECOGNIZED' || eoIrTelem.status === 'DETECTED'
             ? 0x38bdf8
             : 0xf59e0b;
+    } else if (isFusion) {
+      beaconHex =
+        fusionTelem.phase === 'FUSED_CONFIRMED'
+          ? 0x10b981
+          : fusionTelem.phase === 'OPTICAL_LOCK'
+            ? 0x38bdf8
+            : fusionTelem.phase === 'SLEWING'
+              ? 0xfacc15
+              : fusionTelem.phase === 'CUE_ACQUIRED'
+                ? 0xf59e0b
+                : 0x64748b;
     } else {
       const fs = jammerTelem.failSafeState;
       beaconHex =
@@ -1799,12 +1962,15 @@ export class SceneManager {
       this.nlosHitMarker.visible = false;
     }
 
-    // Subsystem 1: RF Sensor DF Bearing Line + Remote ID Decoded Pilot Geolocation
-    if (cfg.subsystem === 'rf-sensor') {
+    // Subsystem 1 (and Fusion RF layer): RF Sensor DF Bearing Line + Remote ID Decoded Pilot Geolocation
+    const rfVisualActive = cfg.subsystem === 'rf-sensor' || (isFusion && cfg.sensorFusion.enableRF);
+    if (rfVisualActive) {
+      const rfOx = this.rfSensorRig.group.position.x;
+      const rfOz = this.rfSensorRig.group.position.z;
       if (rfTelem.status === 'DETECTED') {
         this.dfBearingLine.visible = true;
         const dfAttr = this.dfBearingLine.geometry.attributes.position as THREE.BufferAttribute;
-        dfAttr.setXYZ(0, 0, 4.65, 0);
+        dfAttr.setXYZ(0, rfOx, 4.65, rfOz);
         dfAttr.setXYZ(1, this.uavPosU.x, this.uavPosU.y, this.uavPosU.z);
         dfAttr.needsUpdate = true;
       } else {
@@ -1822,7 +1988,7 @@ export class SceneManager {
         const pz = this.pilotStationGroup.position.z;
 
         const ridAttr = this.remoteIdPilotLine.geometry.attributes.position as THREE.BufferAttribute;
-        ridAttr.setXYZ(0, 0, 4.65, 0);
+        ridAttr.setXYZ(0, rfOx, 4.65, rfOz);
         ridAttr.setXYZ(1, px, 2.2, pz);
         ridAttr.needsUpdate = true;
 
@@ -1844,18 +2010,24 @@ export class SceneManager {
       this.remoteIdPilotRing.visible = false;
     }
 
-    // Subsystem 2: AESA Electronic Pencil Beams + Red Tracking Beam
-    if (cfg.subsystem === 'aesa-radar') {
+    // Subsystem 2 (and Fusion Radar layer): AESA Electronic Pencil Beams + Red Tracking Beam
+    const aesaVisualActive = cfg.subsystem === 'aesa-radar' || (isFusion && cfg.sensorFusion.enableRadar);
+    if (aesaVisualActive) {
       const aesaRangeU = aesaTelem.maxRangeM * UNITS_PER_METER;
-      const isSingle = cfg.aesaRadar.arrayConfig === 'single-120';
+      const aesaCfg = cfg.aesaRadar.arrayConfig;
       const maxElevRad = THREE.MathUtils.degToRad(cfg.aesaRadar.maxElevationDeg);
 
       for (let i = 0; i < this.pencilBeams.length; i++) {
         const beam = this.pencilBeams[i];
         const phase = this.elapsedSec * (3.6 + i * 1.1) + i * 2.1;
         let azDeg: number;
-        if (isSingle) {
+        if (aesaCfg === 'single-120') {
           azDeg = cfg.aesaRadar.arrayAzimuthDeg + Math.sin(phase) * 56;
+        } else if (aesaCfg === 'rotating-360') {
+          azDeg = normalizeAngleDeg(scanAzimuthDeg + Math.sin(phase) * 54);
+        } else if (aesaCfg === 'tri-360') {
+          // 3 faces at 0°, 120°, 240° — each beam sweeps its assigned 120° face simultaneously
+          azDeg = normalizeAngleDeg(i * 120 + Math.sin(phase) * 54);
         } else {
           azDeg = normalizeAngleDeg(this.elapsedSec * (110 + i * 48) + i * 120);
         }
@@ -1889,15 +2061,71 @@ export class SceneManager {
       }
     }
 
-    // Subsystem 3: EO/IR Laser Rangefinder (LRF) Beam
-    if (cfg.subsystem === 'eo-ir' && eoIrTelem.lrfMeasuredM !== null) {
+    // Subsystem 3 (and Fusion EO/IR layer): EO/IR Laser Rangefinder (LRF) Beam
+    const eoirVisualActive = cfg.subsystem === 'eo-ir' || (isFusion && cfg.sensorFusion.enableEOIR);
+    if (eoirVisualActive && eoIrTelem.lrfMeasuredM !== null) {
       this.eoIrLrfLine.visible = true;
       const lrfAttr = this.eoIrLrfLine.geometry.attributes.position as THREE.BufferAttribute;
-      lrfAttr.setXYZ(0, 0, 4.5, 0);
+      lrfAttr.setXYZ(
+        0,
+        this.eoIrFrustumPivot.position.x,
+        this.eoIrFrustumPivot.position.y,
+        this.eoIrFrustumPivot.position.z
+      );
       lrfAttr.setXYZ(1, this.uavPosU.x, this.uavPosU.y, this.uavPosU.z);
       lrfAttr.needsUpdate = true;
     } else {
       this.eoIrLrfLine.visible = false;
+    }
+
+    // Subsystem 5: Sensor Fusion Slew-to-Cue Handoff Link + Fused CEP Track Ring
+    if (isFusion) {
+      const hasCue =
+        cfg.sensorFusion.slewToCueEnabled &&
+        cfg.sensorFusion.enableEOIR &&
+        fusionTelem.cueSource !== 'NONE';
+      if (hasCue) {
+        this.fusionCueHandoffLine.visible = true;
+        const cueAttr = this.fusionCueHandoffLine.geometry.attributes.position as THREE.BufferAttribute;
+        const fromRf =
+          fusionTelem.cueSource === 'RF_DF' || fusionTelem.cueSource === 'RF_REMOTE_ID';
+        const srcX = fromRf ? this.rfSensorRig.group.position.x : 0;
+        const srcY = fromRf ? 4.65 : 3.65;
+        const srcZ = fromRf ? this.rfSensorRig.group.position.z : 0;
+        const eoX = this.eoIrFrustumPivot.position.x;
+        const eoY = this.eoIrFrustumPivot.position.y;
+        const eoZ = this.eoIrFrustumPivot.position.z;
+        cueAttr.setXYZ(0, srcX, srcY, srcZ);
+        cueAttr.setXYZ(1, (srcX + eoX) * 0.5, Math.max(srcY, eoY) + 1.5, (srcZ + eoZ) * 0.5);
+        cueAttr.setXYZ(2, eoX, eoY, eoZ);
+        cueAttr.needsUpdate = true;
+        const cueMat = this.fusionCueHandoffLine.material as THREE.LineBasicMaterial;
+        cueMat.color.setHex(fusionTelem.phase === 'FUSED_CONFIRMED' ? 0x34d399 : 0xfacc15);
+        cueMat.opacity = 0.6 + 0.35 * Math.abs(Math.sin(this.elapsedSec * 7));
+      } else {
+        this.fusionCueHandoffLine.visible = false;
+      }
+
+      if (fusionTelem.activeSensorCount > 0) {
+        this.fusionTrackRing.visible = true;
+        this.fusionTrackRing.position.copy(this.uavPosU);
+        this.fusionTrackRing.lookAt(this.camera.position);
+        this.fusionTrackRing.rotation.z = this.elapsedSec * (fusionTelem.phase === 'FUSED_CONFIRMED' ? 0.9 : 2.1);
+        const cepScale = THREE.MathUtils.clamp(fusionTelem.cepErrorM / 12, 0.72, 2.4);
+        this.fusionTrackRing.scale.set(cepScale, cepScale, 1);
+        (this.fusionTrackRing.material as THREE.MeshBasicMaterial).color.setHex(
+          fusionTelem.phase === 'FUSED_CONFIRMED'
+            ? 0x10b981
+            : fusionTelem.phase === 'OPTICAL_LOCK'
+              ? 0x38bdf8
+              : 0xfacc15
+        );
+      } else {
+        this.fusionTrackRing.visible = false;
+      }
+    } else {
+      this.fusionCueHandoffLine.visible = false;
+      this.fusionTrackRing.visible = false;
     }
 
     // Subsystem 4: Pilot Link, Cyber Command Link, Spoofing Guide & Wave Rings
@@ -2005,7 +2233,9 @@ export class SceneManager {
             ? aesaTelem.maxRangeM
             : cfg.subsystem === 'eo-ir'
               ? eoIrTelem.maxIdentificationRangeM
-              : jammerTelem.effectiveRangeM;
+              : isFusion
+                ? fusionTelem.activeMaxRangeM
+                : jammerTelem.effectiveRangeM;
 
       this.onTelemetry({
         subsystem: cfg.subsystem,
@@ -2016,6 +2246,7 @@ export class SceneManager {
         aesaRadar: aesaTelem,
         eoIr: eoIrTelem,
         rfJammer: jammerTelem,
+        sensorFusion: fusionTelem,
       });
     }
   }

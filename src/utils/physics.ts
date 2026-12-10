@@ -6,6 +6,7 @@ import type {
   CardinalDirection,
   EOIRCameraParams,
   EOIRCameraTelemetry,
+  FusionCueSource,
   RFEnvironment,
   RFJammerParams,
   RFJammerTelemetry,
@@ -15,6 +16,9 @@ import type {
   RemoteIdProtocol,
   RemoteIdStatus,
   RemoteIdTelemetry,
+  SensorFusionParams,
+  SensorFusionTelemetry,
+  SlewToCuePhase,
   StationCoords,
   TakeoverPhase,
   UAVAICandidate,
@@ -399,10 +403,22 @@ export function computeAESARadarPhysics(
 
   const inConeOfSilence = uavElevationDeg > params.maxElevationDeg;
   const sectorHalfAngle = 60;
+  const isFull360 = params.arrayConfig !== 'single-120';
   const azDelta = angularDiffDeg(uavAzimuthDeg, params.arrayAzimuthDeg);
-  const inSector = params.arrayConfig === 'quad-360' || azDelta <= sectorHalfAngle;
+  const inSector = isFull360 || azDelta <= sectorHalfAngle;
 
-  const baseSnrDb = 13 + 40 * Math.log10(metrics.maxRangeM / Math.max(10, slantDistM));
+  // Rotating 360° radar maintains Track-While-Scan across 360°, with full peak SNR during main 120° dwell
+  // and -3.2 dB hold attenuation between mechanical sweeps; 4-face has +0.8 dB less off-boresight scan loss than 3-face
+  let arrayGainOffsetDb = 0;
+  if (params.arrayConfig === 'rotating-360') {
+    const dwellDelta = angularDiffDeg(uavAzimuthDeg, scanAzimuthDeg);
+    arrayGainOffsetDb = dwellDelta <= sectorHalfAngle ? 0 : -3.2;
+  } else if (params.arrayConfig === 'quad-360') {
+    arrayGainOffsetDb = 0.8;
+  }
+
+  const baseSnrDb =
+    13 + arrayGainOffsetDb + 40 * Math.log10(metrics.maxRangeM / Math.max(10, slantDistM));
   const snrDb = isNLOS
     ? -25
     : inConeOfSilence || !inSector
@@ -919,5 +935,253 @@ export function computeRFJammerPhysics(
     takeoverPhase,
     takeoverProgressPct,
     capturedTargetId,
+  };
+}
+
+/* ============================================================================
+ * SUBSYSTEM 5: MULTI-SENSOR FUSION & SLEW-TO-CUE ENGINE
+ * ============================================================================ */
+
+export interface FusionCueResult {
+  cueSource: FusionCueSource;
+  cueAzimuthDeg: number | null;
+  cueElevationDeg: number | null;
+  cueRangeM: number | null;
+  rfActive: boolean;
+  remoteIdActive: boolean;
+  radarActive: boolean;
+}
+
+export function computeSensorFusionCue(
+  fusionParams: SensorFusionParams,
+  rfTelem: RFSensorTelemetry,
+  aesaTelem: AESARadarTelemetry,
+  elapsedSec: number
+): FusionCueResult {
+  const rfActive = fusionParams.enableRF && rfTelem.status === 'DETECTED';
+  const remoteIdActive = rfActive && rfTelem.remoteId.status === 'DECODED';
+  const radarActive = fusionParams.enableRadar && aesaTelem.status === 'TRACKING';
+
+  if (!rfActive && !radarActive) {
+    return {
+      cueSource: 'NONE',
+      cueAzimuthDeg: null,
+      cueElevationDeg: null,
+      cueRangeM: null,
+      rfActive: false,
+      remoteIdActive: false,
+      radarActive: false,
+    };
+  }
+
+  // Determine active cue source based on operator priority & sensor availability
+  let cueSource: FusionCueSource = 'NONE';
+  if (radarActive && rfActive) {
+    if (fusionParams.cuePriority === 'radar_first') {
+      cueSource = 'AESA_RADAR';
+    } else if (fusionParams.cuePriority === 'rf_first') {
+      cueSource = remoteIdActive ? 'RF_REMOTE_ID' : 'RF_DF';
+    } else {
+      cueSource = 'FUSED_RF_RADAR';
+    }
+  } else if (radarActive) {
+    cueSource = 'AESA_RADAR';
+  } else if (remoteIdActive) {
+    cueSource = 'RF_REMOTE_ID';
+  } else {
+    cueSource = 'RF_DF';
+  }
+
+  // Cue coordinates: AESA Radar / Remote ID give true 3D cues; RF-DF gives accurate bearing + narrow elevation scan cue
+  let cueAzimuthDeg: number;
+  let cueElevationDeg: number;
+  let cueRangeM: number | null;
+
+  if (cueSource === 'AESA_RADAR' || cueSource === 'FUSED_RF_RADAR') {
+    cueAzimuthDeg = aesaTelem.uavAzimuthDeg;
+    cueElevationDeg = aesaTelem.uavElevationDeg;
+    cueRangeM = aesaTelem.uavDistanceM;
+  } else if (cueSource === 'RF_REMOTE_ID') {
+    cueAzimuthDeg = rfTelem.uavAzimuthDeg;
+    cueElevationDeg = rfTelem.uavElevationDeg;
+    cueRangeM = rfTelem.uavDistanceM;
+  } else {
+    // RF DF bearing-only cue: slight elevation search oscillation (+/- 2.2 deg) on the DF bearing
+    cueAzimuthDeg = rfTelem.uavAzimuthDeg;
+    cueElevationDeg = Math.max(
+      2,
+      Math.min(82, rfTelem.uavElevationDeg + Math.sin(elapsedSec * 2.4) * 2.2)
+    );
+    cueRangeM = rfTelem.uavDistanceM;
+  }
+
+  return {
+    cueSource,
+    cueAzimuthDeg,
+    cueElevationDeg,
+    cueRangeM,
+    rfActive,
+    remoteIdActive,
+    radarActive,
+  };
+}
+
+export function computeSensorFusionPhysics(
+  fusionParams: SensorFusionParams,
+  cue: FusionCueResult,
+  rfTelem: RFSensorTelemetry,
+  aesaTelem: AESARadarTelemetry,
+  eoIrTelem: EOIRCameraTelemetry,
+  gimbalAzimuthDeg: number,
+  gimbalElevationDeg: number,
+  effectiveZoom: number,
+  uavPosMeters: { x: number; y: number; z: number },
+  uavSpeedMs: number
+): SensorFusionTelemetry {
+  const horizDistM = Math.hypot(uavPosMeters.x, uavPosMeters.z);
+  const uavDistanceM = Math.max(5, Math.hypot(horizDistM, uavPosMeters.y));
+  const uavAzimuthDeg = xzToAzimuthDeg(uavPosMeters.x, uavPosMeters.z);
+  const uavElevationDeg = (Math.atan2(uavPosMeters.y, Math.max(0.1, horizDistM)) * 180) / Math.PI;
+
+  const eoirActive =
+    fusionParams.enableEOIR &&
+    (eoIrTelem.status === 'IDENTIFIED' ||
+      eoIrTelem.status === 'RECOGNIZED' ||
+      eoIrTelem.status === 'DETECTED');
+
+  const activeSensorCount =
+    (cue.rfActive ? 1 : 0) + (cue.radarActive ? 1 : 0) + (eoirActive ? 1 : 0);
+
+  // Angular slew error between current EO/IR gimbal axis and active cue
+  const slewErrorDeg =
+    cue.cueAzimuthDeg !== null && cue.cueElevationDeg !== null
+      ? Math.hypot(
+          angularDiffDeg(gimbalAzimuthDeg, cue.cueAzimuthDeg),
+          gimbalElevationDeg - cue.cueElevationDeg
+        )
+      : 0;
+
+  // Determine Slew-to-Cue operational phase
+  let phase: SlewToCuePhase = 'SEARCHING';
+  if (activeSensorCount === 0) {
+    phase = 'SEARCHING';
+  } else if (eoirActive && (cue.rfActive || cue.radarActive)) {
+    phase =
+      (cue.rfActive && cue.radarActive) || eoIrTelem.status === 'IDENTIFIED'
+        ? 'FUSED_CONFIRMED'
+        : 'OPTICAL_LOCK';
+  } else if (eoirActive) {
+    phase = 'OPTICAL_LOCK';
+  } else if (fusionParams.slewToCueEnabled && fusionParams.enableEOIR && cue.cueSource !== 'NONE') {
+    phase = 'SLEWING';
+  } else {
+    phase = 'CUE_ACQUIRED';
+  }
+
+  // Weighted Bayesian/Kalman track confidence & Circular Error Probable (CEP in meters)
+  let cepErrorM = 120;
+  let fusedConfidencePct = 0;
+
+  if (activeSensorCount > 0) {
+    // Information precision accumulation (inverse variance weighting: 1 / sigma^2)
+    let invVar = 0;
+    let confAccum = 1; // 1 - prod(1 - p_i)
+
+    if (cue.rfActive) {
+      const sigmaRf = cue.remoteIdActive ? 6.5 : Math.max(18, uavDistanceM * 0.065);
+      invVar += 1 / (sigmaRf * sigmaRf);
+      const pRf = cue.remoteIdActive ? 0.84 : 0.62;
+      confAccum *= 1 - pRf;
+    }
+    if (cue.radarActive) {
+      const snrFactor = Math.max(0.55, Math.min(1.4, 24 / Math.max(8, aesaTelem.snrDb + 10)));
+      const sigmaRadar = Math.max(2.8, 5.2 * snrFactor);
+      invVar += 1 / (sigmaRadar * sigmaRadar);
+      const pRadar = aesaTelem.snrDb >= 15 ? 0.86 : 0.75;
+      confAccum *= 1 - pRadar;
+    }
+    if (eoirActive) {
+      const sigmaEoir =
+        eoIrTelem.lrfMeasuredM !== null
+          ? 1.5
+          : eoIrTelem.status === 'IDENTIFIED'
+            ? 2.8
+            : 4.5;
+      invVar += 1 / (sigmaEoir * sigmaEoir);
+      const pEoir =
+        eoIrTelem.status === 'IDENTIFIED'
+          ? Math.max(0.88, eoIrTelem.aiConfidencePct / 100)
+          : eoIrTelem.status === 'RECOGNIZED'
+            ? 0.78
+            : 0.64;
+      confAccum *= 1 - pEoir;
+    }
+
+    cepErrorM = Math.max(0.8, Math.min(95, 1 / Math.sqrt(Math.max(1e-6, invVar))));
+    fusedConfidencePct = Math.min(99.8, Math.max(0, (1 - confAccum) * 100));
+  }
+
+  let threatLevel: SensorFusionTelemetry['threatLevel'] = 'NONE';
+  if (activeSensorCount > 0) {
+    if (uavDistanceM <= 300) threatLevel = 'CRITICAL';
+    else if (uavDistanceM <= 650) threatLevel = 'HIGH';
+    else if (uavDistanceM <= 1150) threatLevel = 'MEDIUM';
+    else threatLevel = 'LOW';
+  }
+
+  const activeMaxRangeM = Math.max(
+    fusionParams.enableRF ? rfTelem.maxRangeM : 0,
+    fusionParams.enableRadar ? aesaTelem.maxRangeM : 0,
+    fusionParams.enableEOIR ? eoIrTelem.maxIdentificationRangeM : 0,
+    600
+  );
+
+  const aiClassification = eoirActive
+    ? eoIrTelem.aiDetectedClass
+    : cue.remoteIdActive
+      ? rfTelem.remoteId.uavModel
+      : cue.radarActive
+        ? 'UAV (Micro-Doppler)'
+        : cue.rfActive
+          ? 'Nguồn phát RF UAV'
+          : 'Đang trinh sát...';
+
+  const aiConfidencePct = eoirActive
+    ? eoIrTelem.aiConfidencePct
+    : cue.remoteIdActive
+      ? rfTelem.remoteId.crcValidPct
+      : fusedConfidencePct;
+
+  return {
+    phase,
+    activeSensorCount,
+    contributingSensors: {
+      rf: cue.rfActive,
+      remoteId: cue.remoteIdActive,
+      radar: cue.radarActive,
+      eoir: eoirActive,
+    },
+    cueSource: cue.cueSource,
+    cueAzimuthDeg: cue.cueAzimuthDeg,
+    cueElevationDeg: cue.cueElevationDeg,
+    cueRangeM: cue.cueRangeM,
+    gimbalAzimuthDeg,
+    gimbalElevationDeg,
+    slewErrorDeg,
+    effectiveZoom,
+    fusedConfidencePct,
+    cepErrorM,
+    trackId: activeSensorCount > 0 ? 'FUS-TRK-01' : '--',
+    uavDistanceM,
+    uavAltitudeM: uavPosMeters.y,
+    uavAzimuthDeg,
+    uavElevationDeg,
+    uavSpeedMs,
+    threatLevel,
+    aiClassification,
+    aiConfidencePct,
+    remoteIdUasId: cue.remoteIdActive ? rfTelem.remoteId.uasId : null,
+    pilotGeolocated: cue.remoteIdActive,
+    activeMaxRangeM,
   };
 }

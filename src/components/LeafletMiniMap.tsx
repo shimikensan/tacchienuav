@@ -16,6 +16,7 @@ import type {
   MapPlacementTarget,
   RFJammerParams,
   RFSensorParams,
+  SensorFusionParams,
   SimulationTelemetry,
   StationCoords,
   SubsystemId,
@@ -30,6 +31,7 @@ interface LeafletMiniMapProps {
   aesaRadar: AESARadarParams;
   eoIr: EOIRCameraParams;
   rfJammer: RFJammerParams;
+  sensorFusion: SensorFusionParams;
   telemetry: SimulationTelemetry | null;
   uavPinned: boolean;
   onSelectCoords: (coords: StationCoords) => void;
@@ -84,6 +86,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
   aesaRadar,
   eoIr,
   rfJammer,
+  sensorFusion,
   telemetry,
   uavPinned,
   onSelectCoords,
@@ -408,11 +411,13 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
             ? eoIr.sensorMode === 'eo'
               ? { stroke: '#38bdf8', fill: '#0ea5e9' }
               : { stroke: '#fb923c', fill: '#f97316' }
-            : rfJammer.countermeasureMode === 'gnss_spoofing'
-              ? { stroke: '#c084fc', fill: '#a855f7' }
-              : rfJammer.countermeasureMode === 'takeover'
-                ? { stroke: '#22d3ee', fill: '#06b6d4' }
-                : { stroke: '#f59e0b', fill: '#ea580c' };
+            : subsystem === 'sensor-fusion'
+              ? { stroke: '#38bdf8', fill: '#0284c7' }
+              : rfJammer.countermeasureMode === 'gnss_spoofing'
+                ? { stroke: '#c084fc', fill: '#a855f7' }
+                : rfJammer.countermeasureMode === 'takeover'
+                  ? { stroke: '#22d3ee', fill: '#06b6d4' }
+                  : { stroke: '#f59e0b', fill: '#ea580c' };
 
     if (stationMarkerRef.current) {
       stationMarkerRef.current.setLatLng([coords.lat, coords.lng]);
@@ -423,6 +428,9 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
     let isDirectional = false;
     let sectorCenterAz = 0;
     let sectorSpan = 360;
+    let sectorRadiusM = radiusM;
+    let sectorStroke = accent.stroke;
+    let sectorFill = accent.fill;
 
     if (subsystem === 'rf-sensor' && rfSensor.antennaType === 'sector') {
       isDirectional = true;
@@ -432,10 +440,21 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
       isDirectional = true;
       sectorCenterAz = aesaRadar.arrayAzimuthDeg;
       sectorSpan = 120;
+    } else if (subsystem === 'aesa-radar' && aesaRadar.arrayConfig === 'rotating-360') {
+      isDirectional = true;
+      sectorCenterAz = telemetry?.aesaRadar.scanAzimuthDeg ?? 0;
+      sectorSpan = 120;
     } else if (subsystem === 'eo-ir') {
       isDirectional = true;
       sectorCenterAz = telemetry?.eoIr.gimbalAzimuthDeg ?? eoIr.manualAzimuthDeg;
       sectorSpan = Math.max(8, telemetry?.eoIr.horizontalFovDeg ?? 20);
+    } else if (subsystem === 'sensor-fusion' && sensorFusion.enableEOIR) {
+      isDirectional = true;
+      sectorCenterAz = telemetry?.sensorFusion.gimbalAzimuthDeg ?? eoIr.manualAzimuthDeg;
+      sectorSpan = Math.max(10, telemetry?.eoIr.horizontalFovDeg ?? 18);
+      sectorRadiusM = Math.min(radiusM, telemetry?.eoIr.maxIdentificationRangeM ?? radiusM);
+      sectorStroke = '#fb923c';
+      sectorFill = '#f97316';
     } else if (subsystem === 'rf-jammer' && rfJammer.antennaType === 'directional') {
       isDirectional = true;
       sectorCenterAz = telemetry?.rfJammer.aimAzimuthDeg ?? rfJammer.manualAzimuthDeg;
@@ -448,8 +467,8 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
       coverageCircleRef.current.setStyle({
         color: accent.stroke,
         fillColor: accent.fill,
-        fillOpacity: isDirectional ? 0.04 : 0.14,
-        dashArray: isDirectional ? '4 4' : undefined,
+        fillOpacity: isDirectional && subsystem !== 'sensor-fusion' ? 0.04 : 0.12,
+        dashArray: isDirectional && subsystem !== 'sensor-fusion' ? '4 4' : undefined,
       });
     }
 
@@ -458,14 +477,14 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
         const pts = buildSectorPolygonPoints(
           coords.lat,
           coords.lng,
-          radiusM,
+          sectorRadiusM,
           sectorCenterAz,
           sectorSpan
         );
         sectorPolyRef.current.setLatLngs(pts);
         sectorPolyRef.current.setStyle({
-          color: accent.stroke,
-          fillColor: accent.fill,
+          color: sectorStroke,
+          fillColor: sectorFill,
           fillOpacity: 0.24,
           opacity: 0.9,
         });
@@ -486,7 +505,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
 
     if (pilotMarkerRef.current) {
       const showRidPilot =
-        subsystem === 'rf-sensor' &&
+        (subsystem === 'rf-sensor' || (subsystem === 'sensor-fusion' && sensorFusion.enableRF)) &&
         telemetry?.rfSensor.remoteId.status === 'DECODED';
       const showPilot =
         (subsystem === 'rf-jammer' || showRidPilot || placementTarget === 'pilot') &&
@@ -588,7 +607,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
         map.removeLayer(safeZoneMarkerRef.current);
       }
     }
-  }, [coords, subsystem, rfSensor, aesaRadar, eoIr, rfJammer, telemetry, placementTarget]);
+  }, [coords, subsystem, rfSensor, aesaRadar, eoIr, rfJammer, sensorFusion, telemetry, placementTarget]);
 
   // Smooth pan when station relocated
   useEffect(() => {

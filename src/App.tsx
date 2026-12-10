@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Building2,
   Camera,
+  Layers,
   MapPin,
   Radar,
   Radio,
@@ -16,6 +17,7 @@ import type {
   MapLayerType,
   RFJammerParams,
   RFSensorParams,
+  SensorFusionParams,
   SimulationTelemetry,
   StationCoords,
   SubsystemId,
@@ -47,8 +49,9 @@ const INITIAL_RF_SENSOR: RFSensorParams = {
 };
 
 const INITIAL_AESA_RADAR: AESARadarParams = {
-  arrayConfig: 'single-120',
+  arrayConfig: 'rotating-360',
   arrayAzimuthDeg: 40,
+  rotationRpm: 24,
   band: 'X',
   weather: 'clear',
   txPowerW: 300,
@@ -99,10 +102,23 @@ const INITIAL_RF_JAMMER: RFJammerParams = {
   takeoverManualAltM: 65,
 };
 
+const INITIAL_SENSOR_FUSION: SensorFusionParams = {
+  enableRF: true,
+  enableRadar: true,
+  enableEOIR: true,
+  slewToCueEnabled: true,
+  cuePriority: 'auto',
+  autoOpticalZoom: true,
+  showCoverageVolumes: true,
+  uavOrbitDistanceM: 460,
+  uavAltitudeM: 120,
+};
+
 const SUBSYSTEM_TABS: { id: SubsystemId; label: string }[] = [
   { id: 'rf-sensor', label: 'Cảm biến RF' },
   { id: 'aesa-radar', label: 'Radar AESA' },
   { id: 'eo-ir', label: 'Camera EO/IR AI' },
+  { id: 'sensor-fusion', label: 'Hợp nhất (Fusion)' },
   { id: 'rf-jammer', label: 'Chế áp & Takeover' },
 ];
 
@@ -123,6 +139,7 @@ export default function App() {
   const [aesaRadar, setAESARadar] = useState<AESARadarParams>(INITIAL_AESA_RADAR);
   const [eoIr, setEOIR] = useState<EOIRCameraParams>(INITIAL_EO_IR);
   const [rfJammer, setRFJammer] = useState<RFJammerParams>(INITIAL_RF_JAMMER);
+  const [sensorFusion, setSensorFusion] = useState<SensorFusionParams>(INITIAL_SENSOR_FUSION);
 
   const [telemetry, setTelemetry] = useState<SimulationTelemetry | null>(null);
 
@@ -143,6 +160,7 @@ export default function App() {
         aesaRadar,
         eoIr,
         rfJammer,
+        sensorFusion,
       },
       (snapshot) => {
         setTelemetry(snapshot);
@@ -170,6 +188,7 @@ export default function App() {
       aesaRadar,
       eoIr,
       rfJammer,
+      sensorFusion,
     });
   }, [
     subsystem,
@@ -181,6 +200,7 @@ export default function App() {
     aesaRadar,
     eoIr,
     rfJammer,
+    sensorFusion,
   ]);
 
   const handleChangeRFSensor = useCallback((patch: Partial<RFSensorParams>) => {
@@ -206,6 +226,13 @@ export default function App() {
 
   const handleChangeRFJammer = useCallback((patch: Partial<RFJammerParams>) => {
     setRFJammer((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleChangeSensorFusion = useCallback((patch: Partial<SensorFusionParams>) => {
+    if (patch.uavOrbitDistanceM !== undefined) {
+      setCustomUavRelMeters(null);
+    }
+    setSensorFusion((prev) => ({ ...prev, ...patch }));
   }, []);
 
   const handlePlaceUAVOnMap = useCallback(
@@ -360,6 +387,39 @@ export default function App() {
       return null;
     }
 
+    if (subsystem === 'sensor-fusion') {
+      const f = telemetry.sensorFusion;
+      if (f.phase === 'FUSED_CONFIRMED') {
+        return {
+          tone: 'cyan',
+          title: `FUSION XÁC MINH (${f.activeSensorCount}/3 CẢM BIẾN) — ${f.aiClassification}`,
+          detail: `Tin cậy ${f.fusedConfidencePct.toFixed(1)}% · CEP ±${f.cepErrorM.toFixed(1)}m · Slew-to-Cue EO/IR ${f.effectiveZoom}x`,
+        };
+      }
+      if (f.phase === 'OPTICAL_LOCK') {
+        return {
+          tone: 'cyan',
+          title: `SLEW-TO-CUE ĐÃ KHÓA QUANG HỌC — ${f.trackId}`,
+          detail: `Cự ly ${Math.round(f.uavDistanceM)}m · Cao ${Math.round(f.uavAltitudeM)}m · CEP ±${f.cepErrorM.toFixed(1)}m`,
+        };
+      }
+      if (f.phase === 'SLEWING') {
+        return {
+          tone: 'amber',
+          title: `SLEW-TO-CUE: ĐANG XOAY CAMERA EO/IR ĐẾN MỤC TIÊU`,
+          detail: `Nguồn chỉ thị: ${f.cueSource} · Lệch góc Δθ ${f.slewErrorDeg.toFixed(1)}°`,
+        };
+      }
+      if (f.phase === 'CUE_ACQUIRED') {
+        return {
+          tone: 'amber',
+          title: `PHÁT HIỆN ĐƠN CẢM BIẾN — SẴN SÀNG SLEW-TO-CUE`,
+          detail: `Nguồn ${f.cueSource} · Bật Slew-to-Cue để tự động xoay Camera EO/IR xác minh`,
+        };
+      }
+      return null;
+    }
+
     // Electronic Suppression (Jamming / GNSS Spoofing / Cyber Takeover)
     const fs = telemetry.rfJammer.failSafeState;
     if (fs === 'TAKEOVER_CONTROL') {
@@ -457,7 +517,7 @@ export default function App() {
           </h1>
         </div>
 
-        {/* 4 Subsystem Switcher Tabs */}
+        {/* 5 Subsystem Switcher Tabs */}
         <nav
           aria-label="Chuyển đổi phân hệ C-UAS"
           className="flex items-center gap-1 p-1 rounded-lg bg-slate-950/85 border border-slate-800 shrink-0"
@@ -471,7 +531,9 @@ export default function App() {
                   ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
                   : tab.id === 'eo-ir'
                     ? 'bg-orange-500/20 text-orange-300 border-orange-500/50'
-                    : 'bg-amber-500/20 text-amber-300 border-amber-500/50';
+                    : tab.id === 'sensor-fusion'
+                      ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
+                      : 'bg-amber-500/20 text-amber-300 border-amber-500/50';
             return (
               <button
                 key={tab.id}
@@ -486,6 +548,7 @@ export default function App() {
                 {tab.id === 'rf-sensor' && <Radio className="w-3.5 h-3.5 shrink-0" />}
                 {tab.id === 'aesa-radar' && <Radar className="w-3.5 h-3.5 shrink-0" />}
                 {tab.id === 'eo-ir' && <Camera className="w-3.5 h-3.5 shrink-0" />}
+                {tab.id === 'sensor-fusion' && <Layers className="w-3.5 h-3.5 shrink-0" />}
                 {tab.id === 'rf-jammer' && <Zap className="w-3.5 h-3.5 shrink-0" />}
                 <span>{tab.label}</span>
               </button>
@@ -561,6 +624,7 @@ export default function App() {
         aesaRadar={aesaRadar}
         eoIr={eoIr}
         rfJammer={rfJammer}
+        sensorFusion={sensorFusion}
         telemetry={telemetry}
         uavPinned={customUavRelMeters !== null}
         onSelectCoords={setCoords}
@@ -583,17 +647,20 @@ export default function App() {
         onChangeEOIR={handleChangeEOIR}
         rfJammer={rfJammer}
         onChangeRFJammer={handleChangeRFJammer}
+        sensorFusion={sensorFusion}
+        onChangeSensorFusion={handleChangeSensorFusion}
         telemetry={telemetry}
         onResetUAV={handleResetUAV}
       />
 
-      {/* Bottom-Right: Real-Time Canvas 2D Analysis HUD */}
+      {/* Top-Left: Real-Time Canvas 2D Analysis HUD */}
       <SpectrumHUD
         subsystem={subsystem}
         rfSensor={rfSensor}
         aesaRadar={aesaRadar}
         eoIr={eoIr}
         rfJammer={rfJammer}
+        sensorFusion={sensorFusion}
         telemetry={telemetry}
       />
     </div>

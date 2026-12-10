@@ -7,6 +7,7 @@ import {
   Compass,
   Cpu,
   Crosshair,
+  Layers,
   MapPin,
   Power,
   Radar,
@@ -19,10 +20,12 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  AESAArrayConfig,
   AESABand,
   AESARadarParams,
   CardinalDirection,
   CountermeasureMode,
+  CuePrioritySource,
   EOIRAtmosphere,
   EOIRCameraParams,
   EOIRSensorMode,
@@ -32,6 +35,7 @@ import type {
   RFScanBand,
   RFSensorParams,
   RemoteIdProtocol,
+  SensorFusionParams,
   SimulationTelemetry,
   SpoofingScenario,
   SubsystemId,
@@ -53,6 +57,8 @@ interface ControlPanelProps {
   onChangeEOIR: (patch: Partial<EOIRCameraParams>) => void;
   rfJammer: RFJammerParams;
   onChangeRFJammer: (patch: Partial<RFJammerParams>) => void;
+  sensorFusion: SensorFusionParams;
+  onChangeSensorFusion: (patch: Partial<SensorFusionParams>) => void;
   telemetry: SimulationTelemetry | null;
   onResetUAV: () => void;
 }
@@ -69,6 +75,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onChangeEOIR,
   rfJammer,
   onChangeRFJammer,
+  sensorFusion,
+  onChangeSensorFusion,
   telemetry,
   onResetUAV,
 }) => {
@@ -99,6 +107,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           {subsystem === 'rf-sensor' && <Radio className="w-4 h-4 text-cyan-400 shrink-0" />}
           {subsystem === 'aesa-radar' && <Radar className="w-4 h-4 text-emerald-400 shrink-0" />}
           {subsystem === 'eo-ir' && <Camera className="w-4 h-4 text-orange-400 shrink-0" />}
+          {subsystem === 'sensor-fusion' && <Layers className="w-4 h-4 text-sky-400 shrink-0" />}
           {subsystem === 'rf-jammer' && cmMode === 'jamming' && (
             <Zap className="w-4 h-4 text-amber-400 shrink-0" />
           )}
@@ -112,6 +121,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             {subsystem === 'rf-sensor' && 'Cấu hình Cảm biến RF'}
             {subsystem === 'aesa-radar' && 'Cấu hình Radar AESA'}
             {subsystem === 'eo-ir' && 'Cấu hình Camera EO/IR AI'}
+            {subsystem === 'sensor-fusion' && 'Hợp nhất Cảm biến & Slew-to-Cue'}
             {subsystem === 'rf-jammer' && cmMode === 'jamming' && 'Chế áp: Gây nhiễu RF'}
             {subsystem === 'rf-jammer' && cmMode === 'gnss_spoofing' && 'Chế áp: GNSS Spoofing'}
             {subsystem === 'rf-jammer' && cmMode === 'takeover' && 'Chế áp: Cyber Takeover'}
@@ -442,8 +452,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 label="Độ cao bay UAV"
                 valueText={`${rfSensor.uavAltitudeM} m`}
                 min={20}
-                max={300}
-                step={5}
+                max={1000}
+                step={10}
                 value={rfSensor.uavAltitudeM}
                 onChange={(v) => onChangeRFSensor({ uavAltitudeM: v })}
               />
@@ -453,32 +463,36 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
         {subsystem === 'aesa-radar' && (
           <>
-            {/* Phased Array Configuration */}
+            {/* Phased Array Configuration: Static 120° / Mechanical Rotating 360° / Multi-Radar 3×120° & 4×90° */}
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-slate-300">Cấu hình mảng pha AESA</div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-medium text-slate-300">Cấu hình mảng pha AESA</span>
+                <span className="font-mono text-[10px] text-emerald-300">
+                  {aesaRadar.arrayConfig === 'single-120' ? 'Phủ 120°' : 'Phủ kín 360°'}
+                </span>
+              </div>
               <div className="grid grid-cols-2 gap-1.5 p-1 rounded-md bg-slate-950/80 border border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => onChangeAESARadar({ arrayConfig: 'single-120' })}
-                  className={`py-1.5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    aesaRadar.arrayConfig === 'single-120'
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
-                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                  }`}
-                >
-                  1 Mặt (Quét 120°)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onChangeAESARadar({ arrayConfig: 'quad-360' })}
-                  className={`py-1.5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    aesaRadar.arrayConfig === 'quad-360'
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
-                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                  }`}
-                >
-                  4 Mặt (Phủ 360°)
-                </button>
+                {(
+                  [
+                    { id: 'single-120', label: '1 Mặt tĩnh (120°)' },
+                    { id: 'rotating-360', label: 'Radar quay (360°)' },
+                    { id: 'tri-360', label: '3 Radar ghép (360°)' },
+                    { id: 'quad-360', label: '4 Radar ghép (360°)' },
+                  ] as { id: AESAArrayConfig; label: string }[]
+                ).map((cfgOpt) => (
+                  <button
+                    key={cfgOpt.id}
+                    type="button"
+                    onClick={() => onChangeAESARadar({ arrayConfig: cfgOpt.id })}
+                    className={`py-1.5 px-1.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      aesaRadar.arrayConfig === cfgOpt.id
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
+                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    {cfgOpt.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -493,6 +507,35 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 accent="emerald"
                 onChange={(v) => onChangeAESARadar({ arrayAzimuthDeg: v })}
               />
+            )}
+
+            {aesaRadar.arrayConfig === 'rotating-360' && (
+              <div className="space-y-1.5">
+                <SliderField
+                  label="Tốc độ quay cơ học"
+                  valueText={`${aesaRadar.rotationRpm} vòng/phút`}
+                  min={6}
+                  max={60}
+                  step={2}
+                  value={aesaRadar.rotationRpm}
+                  accent="emerald"
+                  onChange={(v) => onChangeAESARadar({ rotationRpm: v })}
+                />
+                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400">
+                  <span>Chu kỳ quét 360°: {(60 / aesaRadar.rotationRpm).toFixed(1)} s</span>
+                  <span className="text-emerald-300">
+                    Hướng hiện tại: {Math.round(telemetry?.aesaRadar.scanAzimuthDeg ?? 0).toString().padStart(3, '0')}°
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {(aesaRadar.arrayConfig === 'tri-360' || aesaRadar.arrayConfig === 'quad-360') && (
+              <div className="rounded-md border border-emerald-500/25 bg-emerald-950/20 px-2.5 py-1.5 text-[10px] text-emerald-200/90 leading-relaxed">
+                {aesaRadar.arrayConfig === 'tri-360'
+                  ? '3 mặt mảng pha tĩnh lệch 120° (0° · 120° · 240°) quét điện tử đồng thời phủ kín 360°.'
+                  : '4 mặt mảng pha tĩnh lệch 90° (0° · 90° · 180° · 270°) phủ kín 360° liên tục, giảm suy hao quét biên.'}
+              </div>
             )}
 
             {/* Band & Weather */}
@@ -646,8 +689,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 label="Độ cao bay"
                 valueText={`${aesaRadar.uavAltitudeM} m`}
                 min={25}
-                max={300}
-                step={5}
+                max={1000}
+                step={10}
                 value={aesaRadar.uavAltitudeM}
                 accent="emerald"
                 onChange={(v) => onChangeAESARadar({ uavAltitudeM: v })}
@@ -934,8 +977,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 label="Độ cao bay UAV"
                 valueText={`${eoIr.uavAltitudeM} m`}
                 min={20}
-                max={300}
-                step={5}
+                max={1000}
+                step={10}
                 value={eoIr.uavAltitudeM}
                 accent="orange"
                 onChange={(v) => onChangeEOIR({ uavAltitudeM: v })}
@@ -1569,8 +1612,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       label="Độ cao chỉ huy"
                       valueText={`${rfJammer.takeoverManualAltM} m`}
                       min={15}
-                      max={220}
-                      step={5}
+                      max={1000}
+                      step={10}
                       value={rfJammer.takeoverManualAltM}
                       accent="cyan"
                       onChange={(v) => onChangeRFJammer({ takeoverManualAltM: v })}
@@ -1582,6 +1625,317 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
             {/* Reset UAV Trajectory Action */}
             <div className="pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={onResetUAV}
+                className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-md border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-100 text-xs font-medium transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-sky-400" />
+                <span>Reset UAV về quỹ đạo ban đầu</span>
+              </button>
+            </div>
+          </>
+        )}
+
+        {subsystem === 'sensor-fusion' && (
+          <>
+            {/* Master Slew-to-Cue Switch */}
+            <div className="rounded-md border border-sky-500/35 bg-sky-950/25 p-2.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-sky-200 font-semibold text-[11px]">
+                  <Crosshair className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>Chế độ Slew-to-Cue tự động</span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={sensorFusion.slewToCueEnabled}
+                  onClick={() =>
+                    onChangeSensorFusion({ slewToCueEnabled: !sensorFusion.slewToCueEnabled })
+                  }
+                  className={`px-2.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer ${
+                    sensorFusion.slewToCueEnabled
+                      ? 'bg-sky-500/25 text-sky-200 border border-sky-400/60'
+                      : 'bg-slate-800 text-slate-400 border border-slate-700'
+                  }`}
+                >
+                  {sensorFusion.slewToCueEnabled ? 'BẬT' : 'TẮT'}
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-300/90 leading-relaxed">
+                Tự động hợp nhất tọa độ phát hiện từ Cảm biến RF / Radar AESA để xoay trục Camera EO/IR bám bắt và định danh AI mục tiêu.
+              </p>
+            </div>
+
+            {/* Active Sensors Participating in Fusion */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-slate-300">Cảm biến tham gia hợp nhất</div>
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-md bg-slate-950/80 border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => onChangeSensorFusion({ enableRF: !sensorFusion.enableRF })}
+                  className={`py-1.5 px-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    sensorFusion.enableRF
+                      ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/50'
+                      : 'text-slate-500 hover:text-slate-300 border border-transparent'
+                  }`}
+                >
+                  RF / RID
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeSensorFusion({ enableRadar: !sensorFusion.enableRadar })}
+                  className={`py-1.5 px-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    sensorFusion.enableRadar
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
+                      : 'text-slate-500 hover:text-slate-300 border border-transparent'
+                  }`}
+                >
+                  Radar AESA
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeSensorFusion({ enableEOIR: !sensorFusion.enableEOIR })}
+                  className={`py-1.5 px-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    sensorFusion.enableEOIR
+                      ? 'bg-orange-500/20 text-orange-300 border border-orange-500/50'
+                      : 'text-slate-500 hover:text-slate-300 border border-transparent'
+                  }`}
+                >
+                  EO/IR AI
+                </button>
+              </div>
+            </div>
+
+            {/* Cue Priority Source */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-slate-300">Nguồn chỉ thị mục tiêu (Cue Priority)</div>
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-md bg-slate-950/80 border border-slate-800">
+                {(
+                  [
+                    { id: 'auto', label: 'Hợp nhất' },
+                    { id: 'radar_first', label: 'Ưu tiên Radar' },
+                    { id: 'rf_first', label: 'Ưu tiên RF' },
+                  ] as { id: CuePrioritySource; label: string }[]
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => onChangeSensorFusion({ cuePriority: p.id })}
+                    className={`py-1.5 px-1 rounded text-[10px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      sensorFusion.cuePriority === p.id
+                        ? 'bg-sky-500/20 text-sky-300 border border-sky-500/50'
+                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Auto Optical Zoom & 3D Volumes Toggles */}
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-300">Tự động Zoom EO/IR theo cự ly Cue</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={sensorFusion.autoOpticalZoom}
+                  onClick={() =>
+                    onChangeSensorFusion({ autoOpticalZoom: !sensorFusion.autoOpticalZoom })
+                  }
+                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer ${
+                    sensorFusion.autoOpticalZoom
+                      ? 'bg-orange-500/20 text-orange-300 border border-orange-500/50'
+                      : 'bg-slate-800 text-slate-400 border border-slate-700'
+                  }`}
+                >
+                  {sensorFusion.autoOpticalZoom ? 'BẬT' : 'TẮT'}
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-300">Hiển thị đồng thời vùng phủ 3D</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={sensorFusion.showCoverageVolumes}
+                  onClick={() =>
+                    onChangeSensorFusion({
+                      showCoverageVolumes: !sensorFusion.showCoverageVolumes,
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer ${
+                    sensorFusion.showCoverageVolumes
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
+                      : 'bg-slate-800 text-slate-400 border border-slate-700'
+                  }`}
+                >
+                  {sensorFusion.showCoverageVolumes ? 'HIỆN' : 'ẨN'}
+                </button>
+              </div>
+            </div>
+
+            {/* Live Fused Track Readout Card */}
+            {telemetry && (
+              <div className="rounded-md border border-slate-700/80 bg-slate-950/75 p-2.5 space-y-2">
+                <div className="flex items-center justify-between text-[10px] font-mono">
+                  <span className="text-slate-400">
+                    QUỸ ĐẠO HỢP NHẤT:{' '}
+                    <strong className="text-sky-300">{telemetry.sensorFusion.trackId}</strong>
+                  </span>
+                  <span
+                    className={`font-semibold ${
+                      telemetry.sensorFusion.phase === 'FUSED_CONFIRMED'
+                        ? 'text-emerald-300'
+                        : telemetry.sensorFusion.phase === 'OPTICAL_LOCK'
+                          ? 'text-sky-300'
+                          : telemetry.sensorFusion.phase === 'SLEWING'
+                            ? 'text-amber-300'
+                            : 'text-slate-400'
+                    }`}
+                  >
+                    {telemetry.sensorFusion.phase === 'FUSED_CONFIRMED'
+                      ? 'ĐÃ XÁC MINH ĐA CẢM BIẾN'
+                      : telemetry.sensorFusion.phase === 'OPTICAL_LOCK'
+                        ? 'KHÓA QUANG HỌC'
+                        : telemetry.sensorFusion.phase === 'SLEWING'
+                          ? 'ĐANG XOAY SLEW-TO-CUE'
+                          : telemetry.sensorFusion.phase === 'CUE_ACQUIRED'
+                            ? 'ĐÃ CÓ CHỈ THỊ CUE'
+                            : 'ĐANG TRINH SÁT'}
+                  </span>
+                </div>
+
+                {/* Sensor Contribution Matrix */}
+                <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[10px]">
+                  <div
+                    className={`py-1 rounded border ${
+                      telemetry.sensorFusion.contributingSensors.rf
+                        ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
+                        : 'border-slate-800 bg-slate-900/60 text-slate-500'
+                    }`}
+                  >
+                    RF {telemetry.sensorFusion.contributingSensors.remoteId ? '+RID' : 'DF'}
+                  </div>
+                  <div
+                    className={`py-1 rounded border ${
+                      telemetry.sensorFusion.contributingSensors.radar
+                        ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                        : 'border-slate-800 bg-slate-900/60 text-slate-500'
+                    }`}
+                  >
+                    AESA
+                  </div>
+                  <div
+                    className={`py-1 rounded border ${
+                      telemetry.sensorFusion.contributingSensors.eoir
+                        ? 'border-orange-500/50 bg-orange-500/15 text-orange-200'
+                        : 'border-slate-800 bg-slate-900/60 text-slate-500'
+                    }`}
+                  >
+                    EO/IR {telemetry.sensorFusion.effectiveZoom}x
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px] font-mono tabular-nums text-slate-300 pt-1 border-t border-slate-800/80">
+                  <div>
+                    Độ tin cậy:{' '}
+                    <strong className="text-emerald-300">
+                      {telemetry.sensorFusion.fusedConfidencePct.toFixed(1)}%
+                    </strong>
+                  </div>
+                  <div>
+                    Sai số CEP:{' '}
+                    <strong className="text-sky-300">
+                      ±{telemetry.sensorFusion.cepErrorM.toFixed(1)} m
+                    </strong>
+                  </div>
+                  <div>
+                    Lệch trục Δθ:{' '}
+                    <strong className="text-amber-300">
+                      {telemetry.sensorFusion.slewErrorDeg.toFixed(1)}°
+                    </strong>
+                  </div>
+                  <div>
+                    Nguồn Cue:{' '}
+                    <strong className="text-cyan-300">
+                      {telemetry.sensorFusion.cueSource === 'FUSED_RF_RADAR'
+                        ? 'RF+AESA'
+                        : telemetry.sensorFusion.cueSource === 'AESA_RADAR'
+                          ? 'AESA'
+                          : telemetry.sensorFusion.cueSource === 'RF_REMOTE_ID'
+                            ? 'Remote ID'
+                            : telemetry.sensorFusion.cueSource === 'RF_DF'
+                              ? 'RF DF'
+                              : '--'}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="text-[10px] font-mono text-slate-300 pt-1 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                  <span className="truncate">
+                    Phân loại:{' '}
+                    <strong className="text-orange-300">
+                      {telemetry.sensorFusion.aiClassification}
+                    </strong>
+                  </span>
+                  {telemetry.sensorFusion.pilotGeolocated && (
+                    <span className="text-emerald-300 shrink-0">Pilot OK</span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Quick Radar 360° Mode Mirror inside Fusion for easy testing */}
+            <div className="space-y-1.5 pt-2 border-t border-slate-800">
+              <div className="text-[11px] font-medium text-slate-300">Chế độ Radar AESA trong hợp nhất</div>
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-md bg-slate-950/80 border border-slate-800">
+                {(
+                  [
+                    { id: 'rotating-360', label: 'Radar quay 360°' },
+                    { id: 'quad-360', label: '4 Mặt ghép 360°' },
+                    { id: 'tri-360', label: '3 Mặt ghép 360°' },
+                    { id: 'single-120', label: '1 Mặt tĩnh 120°' },
+                  ] as { id: AESAArrayConfig; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeAESARadar({ arrayConfig: opt.id })}
+                    className={`py-1 px-1.5 rounded text-[10px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      aesaRadar.arrayConfig === opt.id
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
+                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* UAV Trajectory Controls (up to 1000 m altitude) */}
+            <div className="pt-2.5 border-t border-slate-800 space-y-3">
+              <div className="text-[11px] font-semibold text-slate-200">Quỹ đạo mục tiêu UAV</div>
+              <SliderField
+                label="Khoảng cách quỹ đạo"
+                valueText={`${sensorFusion.uavOrbitDistanceM} m`}
+                min={80}
+                max={1600}
+                step={20}
+                value={sensorFusion.uavOrbitDistanceM}
+                onChange={(v) => onChangeSensorFusion({ uavOrbitDistanceM: v })}
+              />
+              <SliderField
+                label="Độ cao bay UAV"
+                valueText={`${sensorFusion.uavAltitudeM} m`}
+                min={20}
+                max={1000}
+                step={10}
+                value={sensorFusion.uavAltitudeM}
+                onChange={(v) => onChangeSensorFusion({ uavAltitudeM: v })}
+              />
               <button
                 type="button"
                 onClick={onResetUAV}

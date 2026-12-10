@@ -537,6 +537,7 @@ export function buildRFSensorModel(): RFSensorModelRig {
 export interface AESARadarModelRig {
   group: THREE.Group;
   singleFaceGroup: THREE.Group;
+  triFaceGroup: THREE.Group;
   quadFaceGroup: THREE.Group;
 }
 
@@ -592,7 +593,7 @@ export function buildAESARadarModel(aesaPanelTex: THREE.CanvasTexture): AESARada
   neck.position.y = 2.25;
   group.add(neck);
 
-  // 3A. Single-Face 120° Planar AESA Panel Assembly (tilted back 18° for sky coverage)
+  // 3A. Single-Face 120° Planar AESA Panel Assembly (used for static 120° & rotating 360°)
   const singleFaceGroup = new THREE.Group();
   singleFaceGroup.position.y = 3.65;
 
@@ -616,7 +617,40 @@ export function buildAESARadarModel(aesaPanelTex: THREE.CanvasTexture): AESARada
   }
   group.add(singleFaceGroup);
 
-  // 3B. Quad-Face 360° AESA Phased Array Turret (4 planar faces at 0°, 90°, 180°, 270°)
+  // 3B. Tri-Face 360° AESA Phased Array Turret (3 planar faces at 0°, 120°, 240°)
+  const triFaceGroup = new THREE.Group();
+  triFaceGroup.position.y = 3.55;
+
+  const triCore = new THREE.Mesh(new THREE.CylinderGeometry(1.42, 1.72, 1.95, 3), matHull);
+  triCore.rotation.y = Math.PI;
+  triCore.castShadow = true;
+  triFaceGroup.add(triCore);
+
+  const triCap = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 1.32, 0.42, 6), matSteel);
+  triCap.position.y = 1.15;
+  triFaceGroup.add(triCap);
+
+  for (let i = 0; i < 3; i++) {
+    const facePivot = new THREE.Group();
+    facePivot.rotation.y = (i * Math.PI * 2) / 3;
+
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.72, 0.24), matHull);
+    frame.position.set(0, 0, -1.06);
+    frame.rotation.x = THREE.MathUtils.degToRad(15);
+    facePivot.add(frame);
+
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 1.54), matPanelFace);
+    face.position.set(0, 0.03, -1.19);
+    face.rotation.y = Math.PI;
+    face.rotation.x = THREE.MathUtils.degToRad(-15);
+    facePivot.add(face);
+
+    triFaceGroup.add(facePivot);
+  }
+  triFaceGroup.visible = false;
+  group.add(triFaceGroup);
+
+  // 3C. Quad-Face 360° AESA Phased Array Turret (4 planar faces at 0°, 90°, 180°, 270°)
   const quadFaceGroup = new THREE.Group();
   quadFaceGroup.position.y = 3.55;
 
@@ -650,7 +684,7 @@ export function buildAESARadarModel(aesaPanelTex: THREE.CanvasTexture): AESARada
   quadFaceGroup.visible = false;
   group.add(quadFaceGroup);
 
-  return { group, singleFaceGroup, quadFaceGroup };
+  return { group, singleFaceGroup, triFaceGroup, quadFaceGroup };
 }
 
 export interface RFJammerModelRig {
