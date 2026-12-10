@@ -20,6 +20,7 @@ import type {
   SimulationTelemetry,
   SubsystemId,
 } from '../types/cuas';
+import { CARDINAL_DIRECTION_META } from '../utils/physics';
 
 interface SpectrumHUDProps {
   subsystem: SubsystemId;
@@ -409,7 +410,11 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
               ) : (
                 <Activity className="w-3 h-3 shrink-0" />
               )}
-              {jamStatus.text}
+              {telemetry?.rfJammer.failSafeState === 'SPOOFED_PUSHBACK'
+                ? `SPOOF ĐẨY → ${CARDINAL_DIRECTION_META[rfJammer.spoofPushDirection].shortLabel.toUpperCase()} (${CARDINAL_DIRECTION_META[rfJammer.spoofPushDirection].azimuthDeg
+                    .toString()
+                    .padStart(3, '0')}°)`
+                : jamStatus.text}
             </span>
           </div>
         )}
@@ -1257,7 +1262,11 @@ function renderJammerSpectrum(
   ctx.stroke();
 
   if (params.txEnabled) {
-    const powerScale = 0.52 + ((params.txPowerW - 10) / 90) * 0.44;
+    const powerNorm = Math.max(
+      0,
+      Math.min(1, (Math.log10(Math.max(10, params.txPowerW)) - 1) / (Math.log10(500) - 1))
+    );
+    const powerScale = 0.46 + powerNorm * 0.5;
     const sweepPhase = telem?.rfJammer.sweepPhase ?? (t * 0.85) % 1;
 
     ctx.beginPath();
@@ -1406,7 +1415,13 @@ function renderGNSSSpoofingMonitor(
     // Label drag-off arrow
     const peakX = padL + ((spoofShift + 2) / 4) * plotW;
     ctx.fillStyle = '#e9d5ff';
-    ctx.fillText(locked ? 'SPOOF LOCK →' : 'SYNC...', Math.min(w - 82, peakX - 24), padT + 14);
+    const dirTag =
+      params.spoofScenario === 'geofence_push'
+        ? `PUSH ${CARDINAL_DIRECTION_META[params.spoofPushDirection].code} ${CARDINAL_DIRECTION_META[params.spoofPushDirection].azimuthDeg
+            .toString()
+            .padStart(3, '0')}°`
+        : 'SPOOF LOCK →';
+    ctx.fillText(locked ? dirTag : 'SYNC...', Math.min(w - 94, peakX - 24), padT + 14);
   }
 
   ctx.fillStyle = '#34d399';

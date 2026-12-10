@@ -3,6 +3,7 @@ import type {
   AESARadarParams,
   AESARadarTelemetry,
   BirdBlip,
+  CardinalDirection,
   EOIRCameraParams,
   EOIRCameraTelemetry,
   RFEnvironment,
@@ -64,6 +65,27 @@ export function azimuthToXZ(azimuthDeg: number, dist: number): { x: number; z: n
     z: -Math.cos(rad) * dist,
   };
 }
+
+/**
+ * Earth geographic cardinal directions mapped directly to 3D (x East, -z North)
+ * and Leaflet geographic (Lat North, Lng East) coordinates.
+ */
+export const CARDINAL_DIRECTION_META: Record<
+  CardinalDirection,
+  {
+    code: CardinalDirection;
+    label: string;
+    shortLabel: string;
+    azimuthDeg: number;
+    vecX: number;
+    vecZ: number;
+  }
+> = {
+  N: { code: 'N', label: 'Bắc (000°)', shortLabel: 'Bắc', azimuthDeg: 0, vecX: 0, vecZ: -1 },
+  E: { code: 'E', label: 'Đông (090°)', shortLabel: 'Đông', azimuthDeg: 90, vecX: 1, vecZ: 0 },
+  S: { code: 'S', label: 'Nam (180°)', shortLabel: 'Nam', azimuthDeg: 180, vecX: 0, vecZ: 1 },
+  W: { code: 'W', label: 'Tây (270°)', shortLabel: 'Tây', azimuthDeg: 270, vecX: -1, vecZ: 0 },
+};
 
 /**
  * Convert local meter offset (dx East, dz South) relative to a lat/lng origin
@@ -716,7 +738,7 @@ export function getRFJammerMetrics(params: RFJammerParams) {
       pilotEirpDbm -
       JAMMING_JS_THRESHOLD_DB;
     const rawRangeM = params.pilotDistanceM * Math.pow(10, advantageDb / 20);
-    effectiveRangeM = Math.max(120, Math.min(3000, rawRangeM));
+    effectiveRangeM = Math.max(120, Math.min(6500, rawRangeM));
   } else if (params.countermeasureMode === 'gnss_spoofing') {
     // GNSS Spoofing range synchronized with spoofMarginDb >= SPOOF_THRESHOLD_DB
     const spoofAntOffsetDb = params.antennaType === 'directional' ? 0 : -6;
@@ -735,7 +757,7 @@ export function getRFJammerMetrics(params: RFJammerParams) {
           : 0.85;
     const txFactor = Math.sqrt(params.txPowerW / 40);
     const antFactor = params.antennaType === 'directional' ? 1.35 : 0.82;
-    effectiveRangeM = Math.max(200, Math.min(2400, 680 * protoFactor * txFactor * antFactor));
+    effectiveRangeM = Math.max(200, Math.min(4500, 680 * protoFactor * txFactor * antFactor));
   }
 
   return {

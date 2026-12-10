@@ -4,6 +4,7 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Cpu,
   Crosshair,
   MapPin,
@@ -20,6 +21,7 @@ import {
 import type {
   AESABand,
   AESARadarParams,
+  CardinalDirection,
   CountermeasureMode,
   EOIRAtmosphere,
   EOIRCameraParams,
@@ -37,7 +39,7 @@ import type {
   UAVTargetType,
   WeatherCondition,
 } from '../types/cuas';
-import { UAV_TARGET_SPECS } from '../utils/physics';
+import { CARDINAL_DIRECTION_META, UAV_TARGET_SPECS } from '../utils/physics';
 
 interface ControlPanelProps {
   subsystem: SubsystemId;
@@ -1175,8 +1177,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     label="Công suất phát gây nhiễu"
                     valueText={`${rfJammer.txPowerW} W`}
                     min={10}
-                    max={100}
-                    step={5}
+                    max={500}
+                    step={10}
                     value={rfJammer.txPowerW}
                     accent="amber"
                     onChange={(v) => onChangeRFJammer({ txPowerW: v })}
@@ -1304,6 +1306,88 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   </div>
                 )}
 
+                {rfJammer.spoofScenario === 'geofence_push' && (
+                  <div className="pt-2 border-t border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-[11px] font-semibold text-purple-300">
+                        <Compass className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                        Hướng đẩy địa lý (La bàn Trái Đất)
+                      </span>
+                      <span className="font-mono text-[10px] text-purple-200 font-semibold">
+                        {CARDINAL_DIRECTION_META[rfJammer.spoofPushDirection].label}
+                      </span>
+                    </div>
+
+                    {/* Tactical 4-Way Earth Compass Rose */}
+                    <div className="grid grid-cols-3 gap-1.5 p-2 rounded-md bg-slate-950/85 border border-slate-800">
+                      <div />
+                      <button
+                        type="button"
+                        onClick={() => onChangeRFJammer({ spoofPushDirection: 'N' })}
+                        className={`py-1.5 px-1 rounded text-[11px] font-mono font-semibold border transition-colors cursor-pointer ${
+                          rfJammer.spoofPushDirection === 'N'
+                            ? 'bg-purple-500/25 text-purple-200 border-purple-400/70'
+                            : 'bg-slate-900/80 text-slate-400 border-slate-800 hover:text-slate-100'
+                        }`}
+                      >
+                        ↑ Bắc (N)
+                      </button>
+                      <div />
+
+                      <button
+                        type="button"
+                        onClick={() => onChangeRFJammer({ spoofPushDirection: 'W' })}
+                        className={`py-1.5 px-1 rounded text-[11px] font-mono font-semibold border transition-colors cursor-pointer ${
+                          rfJammer.spoofPushDirection === 'W'
+                            ? 'bg-purple-500/25 text-purple-200 border-purple-400/70'
+                            : 'bg-slate-900/80 text-slate-400 border-slate-800 hover:text-slate-100'
+                        }`}
+                      >
+                        ← Tây (W)
+                      </button>
+                      <div className="flex items-center justify-center rounded bg-slate-900/60 border border-slate-800/80 text-[9.5px] font-mono text-slate-400">
+                        {CARDINAL_DIRECTION_META[rfJammer.spoofPushDirection].azimuthDeg
+                          .toString()
+                          .padStart(3, '0')}
+                        °
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onChangeRFJammer({ spoofPushDirection: 'E' })}
+                        className={`py-1.5 px-1 rounded text-[11px] font-mono font-semibold border transition-colors cursor-pointer ${
+                          rfJammer.spoofPushDirection === 'E'
+                            ? 'bg-purple-500/25 text-purple-200 border-purple-400/70'
+                            : 'bg-slate-900/80 text-slate-400 border-slate-800 hover:text-slate-100'
+                        }`}
+                      >
+                        Đông (E) →
+                      </button>
+
+                      <div />
+                      <button
+                        type="button"
+                        onClick={() => onChangeRFJammer({ spoofPushDirection: 'S' })}
+                        className={`py-1.5 px-1 rounded text-[11px] font-mono font-semibold border transition-colors cursor-pointer ${
+                          rfJammer.spoofPushDirection === 'S'
+                            ? 'bg-purple-500/25 text-purple-200 border-purple-400/70'
+                            : 'bg-slate-900/80 text-slate-400 border-slate-800 hover:text-slate-100'
+                        }`}
+                      >
+                        ↓ Nam (S)
+                      </button>
+                      <div />
+                    </div>
+
+                    <p className="text-[10px] leading-relaxed text-slate-400">
+                      Khi bật phát Spoofing, hệ thống bơm tọa độ GPS giả lệch ngược chiều để bộ điều khiển bay tự động lái UAV rút về hướng{' '}
+                      <strong className="text-purple-300">
+                        {CARDINAL_DIRECTION_META[rfJammer.spoofPushDirection].label}
+                      </strong>
+                      .
+                    </p>
+                  </div>
+                )}
+
                 <p className="text-[10px] leading-relaxed text-slate-400">
                   Phát tín hiệu giả mạo mã GPS L1 C/A mạnh hơn tín hiệu vệ tinh thật (-130 dBm) để kéo lệch vòng khóa pha (PLL) và lái UAV khỏi quỹ đạo.
                 </p>
@@ -1379,8 +1463,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     label="Công suất phát SDR"
                     valueText={`${rfJammer.txPowerW} W`}
                     min={10}
-                    max={100}
-                    step={5}
+                    max={500}
+                    step={10}
                     value={rfJammer.txPowerW}
                     accent="cyan"
                     onChange={(v) => onChangeRFJammer({ txPowerW: v })}

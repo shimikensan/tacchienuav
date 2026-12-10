@@ -13,7 +13,7 @@ import type {
   StationCoords,
   SubsystemId,
 } from '../types/cuas';
-import { azimuthToXZ, metersOffsetToLatLng } from '../utils/physics';
+import { CARDINAL_DIRECTION_META, azimuthToXZ, metersOffsetToLatLng } from '../utils/physics';
 
 interface LeafletMiniMapProps {
   coords: StationCoords;
@@ -95,6 +95,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
   const pilotMarkerRef = useRef<L.CircleMarker | null>(null);
   const pilotLinkPolyRef = useRef<L.Polyline | null>(null);
   const remoteIdLineRef = useRef<L.Polyline | null>(null);
+  const spoofPushPolyRef = useRef<L.Polyline | null>(null);
   const safeZoneMarkerRef = useRef<L.CircleMarker | null>(null);
 
   const [collapsed, setCollapsed] = useState(false);
@@ -199,6 +200,14 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
       dashArray: '2 4',
     });
     remoteIdLineRef.current = remoteIdLine;
+
+    const spoofPushPoly = L.polyline([], {
+      color: '#c084fc',
+      weight: 2.2,
+      opacity: 0.9,
+      dashArray: '5 4',
+    });
+    spoofPushPolyRef.current = spoofPushPoly;
 
     const safeZoneMarker = L.circleMarker([coords.lat, coords.lng], {
       radius: 6,
@@ -399,6 +408,34 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
         if (remoteIdLineRef.current && map.hasLayer(remoteIdLineRef.current)) {
           map.removeLayer(remoteIdLineRef.current);
         }
+      }
+    }
+
+    if (spoofPushPolyRef.current) {
+      const showPush =
+        subsystem === 'rf-jammer' &&
+        telemetry?.rfJammer.failSafeState === 'SPOOFED_PUSHBACK';
+      if (showPush && telemetry) {
+        const dir =
+          CARDINAL_DIRECTION_META[rfJammer.spoofPushDirection] ?? CARDINAL_DIRECTION_META.N;
+        const uavLL = metersOffsetToLatLng(
+          coords.lat,
+          coords.lng,
+          telemetry.uavRelMeters.x,
+          telemetry.uavRelMeters.z
+        );
+        const destLL = metersOffsetToLatLng(
+          coords.lat,
+          coords.lng,
+          telemetry.uavRelMeters.x + dir.vecX * 360,
+          telemetry.uavRelMeters.z + dir.vecZ * 360
+        );
+        spoofPushPolyRef.current.setLatLngs([uavLL, destLL]);
+        if (!map.hasLayer(spoofPushPolyRef.current)) {
+          spoofPushPolyRef.current.addTo(map);
+        }
+      } else if (map.hasLayer(spoofPushPolyRef.current)) {
+        map.removeLayer(spoofPushPolyRef.current);
       }
     }
 

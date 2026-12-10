@@ -14,6 +14,7 @@ import type {
   SubsystemId,
 } from '../types/cuas';
 import {
+  CARDINAL_DIRECTION_META,
   METERS_PER_UNIT,
   UNITS_PER_METER,
   azimuthToXZ,
@@ -1679,13 +1680,17 @@ export class SceneManager {
         this.uavRig.group.rotation.x *= Math.max(0, 1 - dt * 5);
       } else if (fs === 'SPOOFED_PUSHBACK') {
         this.jammerUavOverride = true;
-        // Geofence Push-Back: steers UAV radially outward away from protected station
-        const radialDist = Math.max(0.5, Math.hypot(this.uavPosU.x, this.uavPosU.z));
-        if (radialDist < 85) {
-          const pushSpd = 3.2;
-          this.uavPosU.x += (this.uavPosU.x / radialDist) * pushSpd * dt;
-          this.uavPosU.z += (this.uavPosU.z / radialDist) * pushSpd * dt;
+        // Earth-cardinal GNSS Spoofing Push-Back: forces UAV strictly along selected N/E/S/W compass vector
+        const dir = CARDINAL_DIRECTION_META[cfg.rfJammer.spoofPushDirection] ?? CARDINAL_DIRECTION_META.N;
+        const radialDist = Math.hypot(this.uavPosU.x, this.uavPosU.z);
+        if (radialDist < 145) {
+          const pushSpd = 3.5;
+          this.uavPosU.x += dir.vecX * pushSpd * dt;
+          this.uavPosU.z += dir.vecZ * pushSpd * dt;
           this.uavPosU.y += (8.0 - this.uavPosU.y) * Math.min(1, dt * 1.5);
+          this.uavRig.group.rotation.x += (-0.14 - this.uavRig.group.rotation.x) * Math.min(1, dt * 5);
+        } else {
+          this.uavRig.group.rotation.x *= Math.max(0, 1 - dt * 5);
         }
         this.uavRig.group.rotation.z *= Math.max(0, 1 - dt * 5);
       } else if (fs === 'TAKEOVER_CONTROL') {
@@ -1932,16 +1937,30 @@ export class SceneManager {
         this.cyberCommandLine.visible = false;
       }
 
-      // Spoofing / Escort Guidance Trajectory Line (UAV -> Safe Recovery Zone Pad)
-      const showGuide =
+      // Spoofing / Escort Guidance Trajectory Line (UAV -> Safe Recovery Zone Pad OR Earth Cardinal Push Vector)
+      const showSafeGuide =
         jammerTelem.failSafeState === 'SPOOFED_REDIRECT' ||
         (jammerTelem.failSafeState === 'TAKEOVER_CONTROL' &&
           cfg.rfJammer.takeoverCommand === 'escort_safe_zone');
-      if (showGuide) {
+      const showPushGuide = jammerTelem.failSafeState === 'SPOOFED_PUSHBACK';
+
+      if (showSafeGuide) {
         this.spoofGuideLine.visible = true;
         const gAttr = this.spoofGuideLine.geometry.attributes.position as THREE.BufferAttribute;
         gAttr.setXYZ(0, this.uavPosU.x, this.uavPosU.y, this.uavPosU.z);
         gAttr.setXYZ(1, this.safeZonePadGroup.position.x, 0.3, this.safeZonePadGroup.position.z);
+        gAttr.needsUpdate = true;
+      } else if (showPushGuide) {
+        this.spoofGuideLine.visible = true;
+        const dir = CARDINAL_DIRECTION_META[cfg.rfJammer.spoofPushDirection] ?? CARDINAL_DIRECTION_META.N;
+        const gAttr = this.spoofGuideLine.geometry.attributes.position as THREE.BufferAttribute;
+        gAttr.setXYZ(0, this.uavPosU.x, this.uavPosU.y, this.uavPosU.z);
+        gAttr.setXYZ(
+          1,
+          this.uavPosU.x + dir.vecX * 22,
+          this.uavPosU.y,
+          this.uavPosU.z + dir.vecZ * 22
+        );
         gAttr.needsUpdate = true;
       } else {
         this.spoofGuideLine.visible = false;

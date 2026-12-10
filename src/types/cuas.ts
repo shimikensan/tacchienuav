@@ -205,6 +205,7 @@ export type CountermeasureMode = 'jamming' | 'gnss_spoofing' | 'takeover';
 export type JammerAntennaType = 'omni' | 'directional';
 export type JammerWaveform = 'barrage' | 'sweeping' | 'smart_hopping';
 export type SpoofingScenario = 'safe_zone' | 'geofence_push';
+export type CardinalDirection = 'N' | 'E' | 'S' | 'W';
 export type TakeoverCommand = 'hover' | 'escort_safe_zone' | 'manual_steer';
 export type TakeoverPhase = 'IDLE' | 'SCANNING' | 'INJECTING' | 'HIJACKED' | 'BLOCKED';
 
@@ -228,11 +229,12 @@ export interface RFJammerParams {
   bandRC58: boolean;
   bandGNSS: boolean;
   waveform: JammerWaveform;
-  txPowerW: number; // 10 - 100 W
+  txPowerW: number; // 10 - 500 W
   pilotAzimuthDeg: number; // 0 - 360 deg
   pilotDistanceM: number; // 150 - 2500 m
   // GNSS Spoofing parameters
   spoofScenario: SpoofingScenario;
+  spoofPushDirection: CardinalDirection; // Earth cardinal direction: N (0°), E (90°), S (180°), W (270°)
   spoofPowerAdvantageDb: number; // +3 to +25 dB over true satellite signal
   safeZoneAzimuthDeg: number; // 0 - 360 deg
   safeZoneDistanceM: number; // 150 - 650 m

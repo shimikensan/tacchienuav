@@ -24,7 +24,7 @@ import { SceneManager } from './simulators/SceneManager';
 import { LeafletMiniMap } from './components/LeafletMiniMap';
 import { SpectrumHUD } from './components/SpectrumHUD';
 import { ControlPanel } from './components/ControlPanel';
-import { latLngToMetersOffset, xzToAzimuthDeg } from './utils/physics';
+import { CARDINAL_DIRECTION_META, latLngToMetersOffset, xzToAzimuthDeg } from './utils/physics';
 
 const HANOI_CENTER: StationCoords = {
   lat: 21.0369,
@@ -88,6 +88,7 @@ const INITIAL_RF_JAMMER: RFJammerParams = {
   pilotAzimuthDeg: 225,
   pilotDistanceM: 520,
   spoofScenario: 'safe_zone',
+  spoofPushDirection: 'N',
   spoofPowerAdvantageDb: 12,
   safeZoneAzimuthDeg: 125,
   safeZoneDistanceM: 320,
@@ -394,10 +395,13 @@ export default function App() {
       };
     }
     if (fs === 'SPOOFED_PUSHBACK') {
+      const dir = CARDINAL_DIRECTION_META[rfJammer.spoofPushDirection];
       return {
         tone: 'purple',
-        title: 'GNSS SPOOFING — ĐẨY KHỎI VÙNG CẤM BAY',
-        detail: `Lấn át vệ tinh +${telemetry.rfJammer.spoofMarginDb.toFixed(1)} dB · Đẩy UAV rời xa mục tiêu bảo vệ`,
+        title: `GNSS SPOOFING — ĐẨY VỀ HƯỚNG ${dir.shortLabel.toUpperCase()} (${dir.azimuthDeg
+          .toString()
+          .padStart(3, '0')}°)`,
+        detail: `Lấn át vệ tinh +${telemetry.rfJammer.spoofMarginDb.toFixed(1)} dB · Ép UAV bay thoát theo hướng ${dir.label}`,
       };
     }
     if (fs === 'FORCED_LANDING') {
