@@ -80,6 +80,22 @@ export function metersOffsetToLatLng(
   return [originLat + dLat, originLng + dLng];
 }
 
+/**
+ * Inverse of metersOffsetToLatLng: convert a clicked geographic coordinate
+ * into local meter offsets (dx East, dz South) relative to the C-UAS station.
+ */
+export function latLngToMetersOffset(
+  originLat: number,
+  originLng: number,
+  targetLat: number,
+  targetLng: number
+): { x: number; z: number } {
+  const dzMeters = -(targetLat - originLat) * 111_320;
+  const cosLat = Math.max(0.05, Math.cos((originLat * Math.PI) / 180));
+  const dxMeters = (targetLng - originLng) * 111_320 * cosLat;
+  return { x: dxMeters, z: dzMeters };
+}
+
 /* ============================================================================
  * SUBSYSTEM 1: RF SENSOR (FRIIS / LOG-DISTANCE PATH LOSS + CONE OF SILENCE)
  * ============================================================================ */

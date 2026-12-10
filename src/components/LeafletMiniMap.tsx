@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { ChevronDown, ChevronUp, Crosshair, Map as MapIcon } from 'lucide-react';
+import { ChevronDown, ChevronUp, Map as MapIcon, RotateCcw } from 'lucide-react';
 import type {
   AESARadarParams,
   EOIRCameraParams,
   MapLayerType,
+  MapPlacementTarget,
   RFJammerParams,
   RFSensorParams,
   SimulationTelemetry,
@@ -23,7 +24,11 @@ interface LeafletMiniMapProps {
   eoIr: EOIRCameraParams;
   rfJammer: RFJammerParams;
   telemetry: SimulationTelemetry | null;
+  uavPinned: boolean;
   onSelectCoords: (coords: StationCoords) => void;
+  onPlaceUAV: (coords: StationCoords) => void;
+  onPlacePilot: (coords: StationCoords) => void;
+  onResumeUAVOrbit: () => void;
   onChangeMapLayer: (layer: MapLayerType) => void;
 }
 
@@ -73,7 +78,11 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
   eoIr,
   rfJammer,
   telemetry,
+  uavPinned,
   onSelectCoords,
+  onPlaceUAV,
+  onPlacePilot,
+  onResumeUAVOrbit,
   onChangeMapLayer,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -87,13 +96,30 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
   const pilotLinkPolyRef = useRef<L.Polyline | null>(null);
   const remoteIdLineRef = useRef<L.Polyline | null>(null);
   const safeZoneMarkerRef = useRef<L.CircleMarker | null>(null);
-  const onSelectCoordsRef = useRef(onSelectCoords);
 
   const [collapsed, setCollapsed] = useState(false);
+  const [placementTarget, setPlacementTarget] = useState<MapPlacementTarget>('station');
+
+  const placementTargetRef = useRef<MapPlacementTarget>(placementTarget);
+  const onSelectCoordsRef = useRef(onSelectCoords);
+  const onPlaceUAVRef = useRef(onPlaceUAV);
+  const onPlacePilotRef = useRef(onPlacePilot);
+
+  useEffect(() => {
+    placementTargetRef.current = placementTarget;
+  }, [placementTarget]);
 
   useEffect(() => {
     onSelectCoordsRef.current = onSelectCoords;
   }, [onSelectCoords]);
+
+  useEffect(() => {
+    onPlaceUAVRef.current = onPlaceUAV;
+  }, [onPlaceUAV]);
+
+  useEffect(() => {
+    onPlacePilotRef.current = onPlacePilot;
+  }, [onPlacePilot]);
 
   // Initialize Leaflet Map once
   useEffect(() => {
@@ -185,10 +211,18 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
     safeZoneMarkerRef.current = safeZoneMarker;
 
     map.on('click', (ev: L.LeafletMouseEvent) => {
-      onSelectCoordsRef.current({
+      const clickedCoords: StationCoords = {
         lat: Number(ev.latlng.lat.toFixed(5)),
         lng: Number(ev.latlng.lng.toFixed(5)),
-      });
+      };
+      const mode = placementTargetRef.current;
+      if (mode === 'uav') {
+        onPlaceUAVRef.current(clickedCoords);
+      } else if (mode === 'pilot') {
+        onPlacePilotRef.current(clickedCoords);
+      } else {
+        onSelectCoordsRef.current(clickedCoords);
+      }
     });
 
     mapRef.current = map;
@@ -319,7 +353,9 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
       const showRidPilot =
         subsystem === 'rf-sensor' &&
         telemetry?.rfSensor.remoteId.status === 'DECODED';
-      const showPilot = (subsystem === 'rf-jammer' || showRidPilot) && Boolean(telemetry);
+      const showPilot =
+        (subsystem === 'rf-jammer' || showRidPilot || placementTarget === 'pilot') &&
+        Boolean(telemetry);
 
       if (showPilot && telemetry) {
         const pilotRel = showRidPilot
@@ -389,7 +425,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
         map.removeLayer(safeZoneMarkerRef.current);
       }
     }
-  }, [coords, subsystem, rfSensor, aesaRadar, eoIr, rfJammer, telemetry]);
+  }, [coords, subsystem, rfSensor, aesaRadar, eoIr, rfJammer, telemetry, placementTarget]);
 
   // Smooth pan when station relocated
   useEffect(() => {
@@ -440,13 +476,67 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
 
       {/* Interactive Leaflet Viewport */}
       <div className={collapsed ? 'hidden' : 'block'}>
-        <div className="relative h-[182px] w-full">
-          <div ref={mapContainerRef} className="h-full w-full" />
-          <div className="pointer-events-none absolute top-2 left-2 z-[400] rounded bg-slate-950/85 border border-slate-700/80 px-2 py-0.5 text-[10px] text-slate-300 flex items-center gap-1.5">
-            <Crosshair className="w-3 h-3 text-sky-400 shrink-0" />
-            <span>Nhấp bản đồ để di dời trạm</span>
+        {/* Click-to-Place Target Mode Strip */}
+        <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 border-b border-slate-800/90 bg-slate-950/75">
+          <div className="flex items-center gap-1">
+            {(
+              [
+                { id: 'station', label: 'Đặt Trạm', activeCls: 'bg-sky-500/25 text-sky-300 border-sky-400/50' },
+                { id: 'uav', label: 'Đặt UAV', activeCls: 'bg-rose-500/25 text-rose-300 border-rose-400/50' },
+                { id: 'pilot', label: 'Đặt Pilot', activeCls: 'bg-emerald-500/25 text-emerald-300 border-emerald-400/50' },
+              ] as { id: MapPlacementTarget; label: string; activeCls: string }[]
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setPlacementTarget(item.id)}
+                className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                  placementTarget === item.id
+                    ? item.activeCls
+                    : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
           </div>
-          {subsystem === 'rf-sensor' && telemetry?.rfSensor.remoteId.status === 'DECODED' && (
+
+          {uavPinned && (
+            <button
+              type="button"
+              onClick={onResumeUAVOrbit}
+              title="Cho UAV bay lại theo quỹ đạo tròn"
+              className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border border-slate-700 bg-slate-800/80 text-slate-200 hover:text-white hover:border-sky-500/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="w-2.5 h-2.5 text-sky-400" />
+              <span>Quỹ đạo</span>
+            </button>
+          )}
+        </div>
+
+        <div className="relative h-[188px] w-full">
+          <div ref={mapContainerRef} className="h-full w-full cursor-crosshair" />
+          <div className="pointer-events-none absolute top-2 left-2 z-[400] rounded bg-slate-950/85 border border-slate-700/80 px-2 py-0.5 text-[9.5px] text-slate-300 flex items-center gap-1.5">
+            <span
+              className={`inline-block w-2 h-2 rounded-full shrink-0 ${
+                placementTarget === 'uav'
+                  ? 'bg-rose-500'
+                  : placementTarget === 'pilot'
+                    ? 'bg-emerald-400'
+                    : 'bg-sky-400'
+              }`}
+            />
+            <span>
+              {placementTarget === 'uav'
+                ? 'Nhấp bản đồ để đặt vị trí UAV'
+                : placementTarget === 'pilot'
+                  ? 'Nhấp bản đồ để đặt vị trí Pilot'
+                  : 'Nhấp bản đồ để di dời trạm'}
+            </span>
+          </div>
+          {((subsystem === 'rf-sensor' && telemetry?.rfSensor.remoteId.status === 'DECODED') ||
+            placementTarget === 'pilot' ||
+            subsystem === 'rf-jammer') && (
             <div className="pointer-events-none absolute bottom-2 left-2 z-[400] rounded bg-slate-950/85 border border-emerald-500/45 px-2 py-0.5 text-[9.5px] font-mono text-emerald-300 flex items-center gap-2">
               <span className="flex items-center gap-1">
                 <span className="inline-block w-2 h-2 rounded-full bg-rose-500" />
@@ -454,7 +544,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
               </span>
               <span className="flex items-center gap-1">
                 <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" />
-                PILOT (RID)
+                PILOT
               </span>
             </div>
           )}

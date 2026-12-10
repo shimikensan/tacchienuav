@@ -1,6 +1,7 @@
 export type SubsystemId = 'rf-sensor' | 'aesa-radar' | 'eo-ir' | 'rf-jammer';
 
 export type MapLayerType = 'dark' | 'satellite' | 'street';
+export type MapPlacementTarget = 'station' | 'uav' | 'pilot';
 
 export interface StationCoords {
   lat: number;
@@ -228,7 +229,8 @@ export interface RFJammerParams {
   bandGNSS: boolean;
   waveform: JammerWaveform;
   txPowerW: number; // 10 - 100 W
-  pilotDistanceM: number; // 150 - 900 m
+  pilotAzimuthDeg: number; // 0 - 360 deg
+  pilotDistanceM: number; // 150 - 2500 m
   // GNSS Spoofing parameters
   spoofScenario: SpoofingScenario;
   spoofPowerAdvantageDb: number; // +3 to +25 dB over true satellite signal

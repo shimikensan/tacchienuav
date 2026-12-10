@@ -24,6 +24,7 @@ import { SceneManager } from './simulators/SceneManager';
 import { LeafletMiniMap } from './components/LeafletMiniMap';
 import { SpectrumHUD } from './components/SpectrumHUD';
 import { ControlPanel } from './components/ControlPanel';
+import { latLngToMetersOffset, xzToAzimuthDeg } from './utils/physics';
 
 const HANOI_CENTER: StationCoords = {
   lat: 21.0369,
@@ -84,6 +85,7 @@ const INITIAL_RF_JAMMER: RFJammerParams = {
   bandGNSS: false,
   waveform: 'smart_hopping',
   txPowerW: 45,
+  pilotAzimuthDeg: 225,
   pilotDistanceM: 520,
   spoofScenario: 'safe_zone',
   spoofPowerAdvantageDb: 12,
@@ -112,6 +114,9 @@ export default function App() {
   const [coords, setCoords] = useState<StationCoords>(HANOI_CENTER);
   const [mapLayer, setMapLayer] = useState<MapLayerType>('dark');
   const [panelCollapsed, setPanelCollapsed] = useState<boolean>(false);
+  const [customUavRelMeters, setCustomUavRelMeters] = useState<{ x: number; z: number } | null>(
+    null
+  );
 
   const [rfSensor, setRFSensor] = useState<RFSensorParams>(INITIAL_RF_SENSOR);
   const [aesaRadar, setAESARadar] = useState<AESARadarParams>(INITIAL_AESA_RADAR);
@@ -132,6 +137,7 @@ export default function App() {
         urbanMode,
         coords,
         mapLayer,
+        customUavRelMeters,
         rfSensor,
         aesaRadar,
         eoIr,
@@ -158,22 +164,42 @@ export default function App() {
       urbanMode,
       coords,
       mapLayer,
+      customUavRelMeters,
       rfSensor,
       aesaRadar,
       eoIr,
       rfJammer,
     });
-  }, [subsystem, urbanMode, coords, mapLayer, rfSensor, aesaRadar, eoIr, rfJammer]);
+  }, [
+    subsystem,
+    urbanMode,
+    coords,
+    mapLayer,
+    customUavRelMeters,
+    rfSensor,
+    aesaRadar,
+    eoIr,
+    rfJammer,
+  ]);
 
   const handleChangeRFSensor = useCallback((patch: Partial<RFSensorParams>) => {
+    if (patch.uavOrbitDistanceM !== undefined) {
+      setCustomUavRelMeters(null);
+    }
     setRFSensor((prev) => ({ ...prev, ...patch }));
   }, []);
 
   const handleChangeAESARadar = useCallback((patch: Partial<AESARadarParams>) => {
+    if (patch.uavOrbitDistanceM !== undefined) {
+      setCustomUavRelMeters(null);
+    }
     setAESARadar((prev) => ({ ...prev, ...patch }));
   }, []);
 
   const handleChangeEOIR = useCallback((patch: Partial<EOIRCameraParams>) => {
+    if (patch.uavOrbitDistanceM !== undefined) {
+      setCustomUavRelMeters(null);
+    }
     setEOIR((prev) => ({ ...prev, ...patch }));
   }, []);
 
@@ -181,11 +207,49 @@ export default function App() {
     setRFJammer((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  const handlePlaceUAVOnMap = useCallback(
+    (target: StationCoords) => {
+      const rel = latLngToMetersOffset(coords.lat, coords.lng, target.lat, target.lng);
+      const dist = Math.hypot(rel.x, rel.z);
+      const maxPlaceM = 2600;
+      const scale = dist > maxPlaceM ? maxPlaceM / dist : 1;
+      const clampedX = rel.x * scale;
+      const clampedZ = rel.z * scale;
+      setCustomUavRelMeters({ x: clampedX, z: clampedZ });
+    },
+    [coords.lat, coords.lng]
+  );
+
+  const handlePlacePilotOnMap = useCallback(
+    (target: StationCoords) => {
+      const rel = latLngToMetersOffset(coords.lat, coords.lng, target.lat, target.lng);
+      const rawDist = Math.hypot(rel.x, rel.z);
+      const clampedDistM = Math.round(Math.max(40, Math.min(2500, rawDist)));
+      const azDeg = Math.round(xzToAzimuthDeg(rel.x, rel.z));
+      setRFSensor((prev) => ({
+        ...prev,
+        pilotAzimuthDeg: azDeg,
+        pilotDistanceM: clampedDistM,
+      }));
+      setRFJammer((prev) => ({
+        ...prev,
+        pilotAzimuthDeg: azDeg,
+        pilotDistanceM: clampedDistM,
+      }));
+    },
+    [coords.lat, coords.lng]
+  );
+
+  const handleResumeUAVOrbit = useCallback(() => {
+    setCustomUavRelMeters(null);
+  }, []);
+
   const handleResetCamera = useCallback(() => {
     sceneManagerRef.current?.resetCamera();
   }, []);
 
   const handleResetUAV = useCallback(() => {
+    setCustomUavRelMeters(null);
     sceneManagerRef.current?.resetUAV();
   }, []);
 
@@ -494,7 +558,11 @@ export default function App() {
         eoIr={eoIr}
         rfJammer={rfJammer}
         telemetry={telemetry}
+        uavPinned={customUavRelMeters !== null}
         onSelectCoords={setCoords}
+        onPlaceUAV={handlePlaceUAVOnMap}
+        onPlacePilot={handlePlacePilotOnMap}
+        onResumeUAVOrbit={handleResumeUAVOrbit}
         onChangeMapLayer={setMapLayer}
       />
 

@@ -57,6 +57,7 @@ export interface SceneConfigState {
   urbanMode: boolean;
   coords: StationCoords;
   mapLayer: MapLayerType;
+  customUavRelMeters: { x: number; z: number } | null;
   rfSensor: RFSensorParams;
   aesaRadar: AESARadarParams;
   eoIr: EOIRCameraParams;
@@ -930,6 +931,14 @@ export class SceneManager {
       prev.coords.lat !== nextConfig.coords.lat || prev.coords.lng !== nextConfig.coords.lng;
     const mapLayerChanged = prev.mapLayer !== nextConfig.mapLayer;
     const subsystemChanged = prev.subsystem !== nextConfig.subsystem;
+    const customUavChanged =
+      prev.customUavRelMeters?.x !== nextConfig.customUavRelMeters?.x ||
+      prev.customUavRelMeters?.z !== nextConfig.customUavRelMeters?.z;
+
+    if (customUavChanged && nextConfig.customUavRelMeters) {
+      this.jammerUavOverride = false;
+      this.takeoverProgressPct = 0;
+    }
 
     this.config = nextConfig;
     this.applyConfig(nextConfig, subsystemChanged);
@@ -1189,8 +1198,8 @@ export class SceneManager {
     const jamMetrics = getRFJammerMetrics(cfg.rfJammer);
     const jamRangeU = jamMetrics.effectiveRangeM * UNITS_PER_METER;
 
-    // Position Pilot Station smoothly (RF Sensor Remote ID target position vs Jammer tactical SW station)
-    const pilotAz = isRF ? cfg.rfSensor.pilotAzimuthDeg : 225;
+    // Position Pilot Station smoothly (arbitrary map-placed azimuth & distance in both RF Sensor & Jammer)
+    const pilotAz = isRF ? cfg.rfSensor.pilotAzimuthDeg : cfg.rfJammer.pilotAzimuthDeg;
     const pilotDistM = isRF ? cfg.rfSensor.pilotDistanceM : cfg.rfJammer.pilotDistanceM;
     const pilotXZ = azimuthToXZ(pilotAz, pilotDistM * UNITS_PER_METER);
     gsap.to(this.pilotStationGroup.position, {
@@ -1432,16 +1441,8 @@ export class SceneManager {
       z: this.pilotStationGroup.position.z * METERS_PER_UNIT,
     };
 
-    // Advance nominal orbit when not overridden by Soft-Kill Countermeasure
+    // Advance nominal orbit or hold exact map-placed UAV coordinates when not overridden by Soft-Kill Countermeasure
     if (cfg.subsystem !== 'rf-jammer' || !this.jammerUavOverride) {
-      const targetOrbitM =
-        cfg.subsystem === 'rf-sensor'
-          ? cfg.rfSensor.uavOrbitDistanceM
-          : cfg.subsystem === 'aesa-radar'
-            ? cfg.aesaRadar.uavOrbitDistanceM
-            : cfg.subsystem === 'eo-ir'
-              ? cfg.eoIr.uavOrbitDistanceM
-              : 430;
       const targetAltM =
         cfg.subsystem === 'rf-sensor'
           ? cfg.rfSensor.uavAltitudeM
@@ -1450,18 +1451,35 @@ export class SceneManager {
             : cfg.subsystem === 'eo-ir'
               ? cfg.eoIr.uavAltitudeM
               : 95;
-
-      const targetRadiusU = targetOrbitM * UNITS_PER_METER;
       const targetAltU = targetAltM * UNITS_PER_METER;
 
-      const angularSpd = Math.min(0.55, Math.max(0.14, 18 / Math.max(80, targetOrbitM)));
-      this.uavOrbitAngleRad += dt * angularSpd;
+      let desiredX: number;
+      let desiredZ: number;
 
-      const desiredX = Math.sin(this.uavOrbitAngleRad) * targetRadiusU;
-      const desiredZ = -Math.cos(this.uavOrbitAngleRad) * targetRadiusU;
+      if (cfg.customUavRelMeters) {
+        desiredX = cfg.customUavRelMeters.x * UNITS_PER_METER;
+        desiredZ = cfg.customUavRelMeters.z * UNITS_PER_METER;
+      } else {
+        const targetOrbitM =
+          cfg.subsystem === 'rf-sensor'
+            ? cfg.rfSensor.uavOrbitDistanceM
+            : cfg.subsystem === 'aesa-radar'
+              ? cfg.aesaRadar.uavOrbitDistanceM
+              : cfg.subsystem === 'eo-ir'
+                ? cfg.eoIr.uavOrbitDistanceM
+                : 430;
+        const targetRadiusU = targetOrbitM * UNITS_PER_METER;
+
+        const angularSpd = Math.min(0.55, Math.max(0.14, 18 / Math.max(80, targetOrbitM)));
+        this.uavOrbitAngleRad += dt * angularSpd;
+
+        desiredX = Math.sin(this.uavOrbitAngleRad) * targetRadiusU;
+        desiredZ = -Math.cos(this.uavOrbitAngleRad) * targetRadiusU;
+      }
+
       const desiredY = targetAltU + Math.sin(this.elapsedSec * 1.4) * 0.25;
 
-      const dampK = 1 - Math.exp(-5.0 * dt);
+      const dampK = 1 - Math.exp(-5.5 * dt);
       this.uavPosU.x += (desiredX - this.uavPosU.x) * dampK;
       this.uavPosU.y += (desiredY - this.uavPosU.y) * dampK;
       this.uavPosU.z += (desiredZ - this.uavPosU.z) * dampK;
