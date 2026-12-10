@@ -9,6 +9,8 @@ import {
   Radio,
   RotateCcw,
   ShieldCheck,
+  Volume2,
+  VolumeX,
   Zap,
 } from 'lucide-react';
 import type {
@@ -27,6 +29,7 @@ import { LeafletMiniMap } from './components/LeafletMiniMap';
 import { SpectrumHUD } from './components/SpectrumHUD';
 import { ControlPanel } from './components/ControlPanel';
 import { CARDINAL_DIRECTION_META, latLngToMetersOffset, xzToAzimuthDeg } from './utils/physics';
+import { TacticalAudioEngine } from './utils/tacticalAudio';
 
 const HANOI_CENTER: StationCoords = {
   lat: 21.0369,
@@ -125,12 +128,15 @@ const SUBSYSTEM_TABS: { id: SubsystemId; label: string }[] = [
 export default function App() {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const sceneManagerRef = useRef<SceneManager | null>(null);
+  const audioEngineRef = useRef<TacticalAudioEngine | null>(null);
 
   const [subsystem, setSubsystem] = useState<SubsystemId>('rf-sensor');
   const [urbanMode, setUrbanMode] = useState<boolean>(false);
   const [coords, setCoords] = useState<StationCoords>(HANOI_CENTER);
   const [mapLayer, setMapLayer] = useState<MapLayerType>('dark');
   const [panelCollapsed, setPanelCollapsed] = useState<boolean>(false);
+  const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
+  const [audioVolume, setAudioVolume] = useState<number>(0.5);
   const [customUavRelMeters, setCustomUavRelMeters] = useState<{ x: number; z: number } | null>(
     null
   );
@@ -142,6 +148,54 @@ export default function App() {
   const [sensorFusion, setSensorFusion] = useState<SensorFusionParams>(INITIAL_SENSOR_FUSION);
 
   const [telemetry, setTelemetry] = useState<SimulationTelemetry | null>(null);
+
+  // Initialize Web Audio API Tactical Sound Engine & unlock safely on first user gesture
+  useEffect(() => {
+    const engine = new TacticalAudioEngine();
+    audioEngineRef.current = engine;
+
+    const unlockOnGesture = () => {
+      engine.unlock();
+    };
+    window.addEventListener('pointerdown', unlockOnGesture, { passive: true });
+    window.addEventListener('keydown', unlockOnGesture, { passive: true });
+
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnGesture);
+      window.removeEventListener('keydown', unlockOnGesture);
+      engine.dispose();
+      audioEngineRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    audioEngineRef.current?.setEnabled(audioEnabled);
+  }, [audioEnabled]);
+
+  useEffect(() => {
+    audioEngineRef.current?.setVolume(audioVolume);
+  }, [audioVolume]);
+
+  // Feed live telemetry snapshots into Web Audio tactical synthesizer
+  useEffect(() => {
+    if (!telemetry || !audioEnabled) return;
+    audioEngineRef.current?.processTelemetry(telemetry, aesaRadar, sensorFusion, rfJammer);
+  }, [telemetry, aesaRadar, sensorFusion, rfJammer, audioEnabled]);
+
+  const handleToggleAudio = useCallback(() => {
+    setAudioEnabled((prev) => {
+      const next = !prev;
+      const engine = audioEngineRef.current;
+      if (engine) {
+        engine.setEnabled(next);
+        if (next) {
+          engine.unlock();
+          engine.playEnableChime();
+        }
+      }
+      return next;
+    });
+  }, []);
 
   // Mount Three.js SceneManager once in dedicated isolated canvas container
   useEffect(() => {
@@ -558,6 +612,37 @@ export default function App() {
 
         {/* Right Tactical Actions & Station Coordinates */}
         <div className="flex items-center gap-2 shrink-0">
+          {/* Web Audio Tactical Synthesizer Toggle + Compact Volume Control */}
+          <div className="flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-700/80 bg-slate-950/75 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleAudio}
+              title={audioEnabled ? 'Tắt âm thanh cảnh báo' : 'Bật âm thanh cảnh báo Web Audio'}
+              className={`flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                audioEnabled ? 'text-cyan-300 hover:text-cyan-200' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {audioEnabled ? (
+                <Volume2 className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden xl:inline">{audioEnabled ? 'Âm thanh' : 'Tắt âm'}</span>
+            </button>
+            {audioEnabled && (
+              <input
+                type="range"
+                aria-label="Âm lượng cảnh báo chiến thuật"
+                min={0.1}
+                max={1}
+                step={0.05}
+                value={audioVolume}
+                onChange={(e) => setAudioVolume(Number(e.target.value))}
+                className="w-12 h-1 accent-cyan-400 cursor-pointer"
+              />
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => setUrbanMode((v) => !v)}
