@@ -1,0 +1,613 @@
+import type {
+  AESABand,
+  AESARadarParams,
+  AESARadarTelemetry,
+  BirdBlip,
+  EOIRCameraParams,
+  EOIRCameraTelemetry,
+  RFEnvironment,
+  RFJammerParams,
+  RFJammerTelemetry,
+  RFSensorParams,
+  RFSensorTelemetry,
+  TakeoverPhase,
+  UAVFailSafeState,
+  WeatherCondition,
+} from '../types/cuas';
+
+/**
+ * Spatial scale: 1 Three.js world unit = 15 real-world meters.
+ * Keeps a 1500m tactical dome at 100 units radius with crisp camera precision.
+ */
+export const METERS_PER_UNIT = 15;
+export const UNITS_PER_METER = 1 / METERS_PER_UNIT;
+
+const SPEED_OF_LIGHT = 299_792_458; // m/s
+
+export function normalizeAngleDeg(deg: number): number {
+  const m = deg % 360;
+  return m < 0 ? m + 360 : m;
+}
+
+export function angularDiffDeg(a: number, b: number): number {
+  const diff = Math.abs(normalizeAngleDeg(a) - normalizeAngleDeg(b));
+  return diff > 180 ? 360 - diff : diff;
+}
+
+export function signedAngularDiffDeg(target: number, current: number): number {
+  return ((target - current + 540) % 360) - 180;
+}
+
+/**
+ * Convert Three.js (x, z) coordinates to tactical bearing azimuth in degrees:
+ * North (-Z) = 0°, East (+X) = 90°, South (+Z) = 180°, West (-X) = 270°.
+ */
+export function xzToAzimuthDeg(x: number, z: number): number {
+  const rad = Math.atan2(x, -z);
+  return normalizeAngleDeg((rad * 180) / Math.PI);
+}
+
+/**
+ * Convert tactical azimuth (deg) and horizontal distance to (x, z).
+ */
+export function azimuthToXZ(azimuthDeg: number, dist: number): { x: number; z: number } {
+  const rad = (azimuthDeg * Math.PI) / 180;
+  return {
+    x: Math.sin(rad) * dist,
+    z: -Math.cos(rad) * dist,
+  };
+}
+
+/**
+ * Convert local meter offset (dx East, dz South) relative to a lat/lng origin
+ * into geographic latitude/longitude for Leaflet map synchronization.
+ */
+export function metersOffsetToLatLng(
+  originLat: number,
+  originLng: number,
+  dxMeters: number,
+  dzMeters: number
+): [number, number] {
+  const dLat = -dzMeters / 111_320;
+  const dLng = dxMeters / (111_320 * Math.cos((originLat * Math.PI) / 180));
+  return [originLat + dLat, originLng + dLng];
+}
+
+/* ============================================================================
+ * SUBSYSTEM 1: RF SENSOR (FRIIS / LOG-DISTANCE PATH LOSS + CONE OF SILENCE)
+ * ============================================================================ */
+
+const RF_ENV_EXPONENT: Record<RFEnvironment, number> = {
+  open: 2.02,
+  suburban: 2.32,
+  urban: 2.68,
+};
+
+export function getRFSensorDomeMetrics(params: RFSensorParams) {
+  const freqHz = Number(params.scanBandMHz) * 1e6;
+  const fspl1m = 20 * Math.log10((4 * Math.PI * freqHz) / SPEED_OF_LIGHT);
+  const pathLossExp = RF_ENV_EXPONENT[params.environment];
+
+  const uavEirpDbm = 25;
+  const sectorBonusDb = params.antennaType === 'sector' ? 3.5 : 0;
+  const totalGainDbi = params.antennaGainDbi + sectorBonusDb;
+
+  const linkBudgetDb = uavEirpDbm + totalGainDbi - fspl1m - params.sensitivityDbm;
+  const rawRangeM = Math.pow(10, Math.max(0.8, linkBudgetDb) / (10 * pathLossExp));
+  const maxRangeM = Math.max(140, Math.min(2200, rawRangeM));
+
+  const gainNorm = Math.max(0, Math.min(1, params.antennaGainDbi / 18));
+  const coneOfSilenceHalfAngleDeg = 10 + gainNorm * 52;
+  const maxElevationDeg = 90 - coneOfSilenceHalfAngleDeg;
+  const verticalBeamwidthDeg = Math.max(12, 76 - gainNorm * 62);
+
+  return {
+    maxRangeM,
+    fspl1m,
+    pathLossExp,
+    totalGainDbi,
+    uavEirpDbm,
+    coneOfSilenceHalfAngleDeg,
+    maxElevationDeg,
+    verticalBeamwidthDeg,
+  };
+}
+
+export function computeRFSensorPhysics(
+  params: RFSensorParams,
+  uavPosMeters: { x: number; y: number; z: number },
+  isNLOS: boolean
+): RFSensorTelemetry {
+  const metrics = getRFSensorDomeMetrics(params);
+  const horizDistM = Math.hypot(uavPosMeters.x, uavPosMeters.z);
+  const slantDistM = Math.max(5, Math.hypot(horizDistM, uavPosMeters.y));
+  const uavAzimuthDeg = xzToAzimuthDeg(uavPosMeters.x, uavPosMeters.z);
+  const uavElevationDeg = (Math.atan2(uavPosMeters.y, Math.max(0.1, horizDistM)) * 180) / Math.PI;
+
+  const inConeOfSilence = uavElevationDeg > metrics.maxElevationDeg;
+  const sectorHalfAngle = 45;
+  const azDelta = angularDiffDeg(uavAzimuthDeg, params.sectorAzimuthDeg);
+  const inSector = params.antennaType === 'omni' || azDelta <= sectorHalfAngle;
+
+  let elevPenaltyDb = 0;
+  if (inConeOfSilence) {
+    elevPenaltyDb = 16 + (uavElevationDeg - metrics.maxElevationDeg) * 0.7;
+  } else {
+    const ratio = uavElevationDeg / Math.max(1, metrics.maxElevationDeg);
+    elevPenaltyDb = ratio * ratio * 3.0;
+  }
+
+  let azPenaltyDb = 0;
+  if (!inSector) {
+    azPenaltyDb = 18 + Math.min(14, (azDelta - sectorHalfAngle) * 0.25);
+  }
+
+  const nlosPenaltyDb = isNLOS ? 15 : 0;
+
+  const pathLossDb = metrics.fspl1m + 10 * metrics.pathLossExp * Math.log10(slantDistM);
+  const rxPowerDbm =
+    metrics.uavEirpDbm +
+    metrics.totalGainDbi -
+    pathLossDb -
+    elevPenaltyDb -
+    azPenaltyDb -
+    nlosPenaltyDb;
+  const snrMarginDb = rxPowerDbm - params.sensitivityDbm;
+
+  let status: RFSensorTelemetry['status'] = 'DETECTED';
+  if (inConeOfSilence) {
+    status = 'CONE_OF_SILENCE';
+  } else if (!inSector) {
+    status = 'OUT_OF_SECTOR';
+  } else if (isNLOS && snrMarginDb < 0) {
+    status = 'NLOS_WEAK';
+  } else if (slantDistM > metrics.maxRangeM || snrMarginDb < 0) {
+    status = 'OUT_OF_RANGE';
+  }
+
+  return {
+    maxRangeM: metrics.maxRangeM,
+    verticalBeamwidthDeg: metrics.verticalBeamwidthDeg,
+    coneOfSilenceHalfAngleDeg: metrics.coneOfSilenceHalfAngleDeg,
+    maxElevationDeg: metrics.maxElevationDeg,
+    pathLossExponent: metrics.pathLossExp,
+    uavDistanceM: slantDistM,
+    uavAltitudeM: uavPosMeters.y,
+    uavAzimuthDeg,
+    uavElevationDeg,
+    rxPowerDbm,
+    snrMarginDb,
+    isNLOS,
+    status,
+  };
+}
+
+/* ============================================================================
+ * SUBSYSTEM 2: AESA RADAR (RADAR RANGE EQUATION + WEATHER LOSS + LOS)
+ * ============================================================================ */
+
+const AESA_BAND_SPECS: Record<
+  AESABand,
+  { freqGHz: number; wavelengthM: number; rainLossDb: Record<WeatherCondition, number> }
+> = {
+  S: {
+    freqGHz: 3.0,
+    wavelengthM: 0.1,
+    rainLossDb: { clear: 0.2, moderate_rain: 0.8, storm: 2.0 },
+  },
+  X: {
+    freqGHz: 9.5,
+    wavelengthM: 0.0316,
+    rainLossDb: { clear: 0.5, moderate_rain: 4.2, storm: 9.2 },
+  },
+  Ku: {
+    freqGHz: 15.0,
+    wavelengthM: 0.02,
+    rainLossDb: { clear: 0.9, moderate_rain: 8.4, storm: 16.5 },
+  },
+};
+
+export function getAESARadarDomeMetrics(params: AESARadarParams) {
+  const spec = AESA_BAND_SPECS[params.band];
+  const weatherLossDb = spec.rainLossDb[params.weather];
+
+  const ptRatio = params.txPowerW / 250;
+  const gLinRatio = Math.pow(10, (params.antennaGainDb - 30) / 10);
+  const lambdaRatio = spec.wavelengthM / 0.0316;
+  const rcsRatio = params.uavRcsM2 / 0.05;
+  const weatherLinLoss = Math.pow(10, weatherLossDb / 10);
+
+  const rFactor = Math.pow(
+    (ptRatio * gLinRatio * gLinRatio * Math.pow(lambdaRatio, 0.75) * rcsRatio) / weatherLinLoss,
+    0.25
+  );
+  const maxRangeM = Math.max(180, Math.min(2200, 1080 * rFactor));
+  const coneOfSilenceHalfAngleDeg = Math.max(5, 90 - params.maxElevationDeg);
+
+  return {
+    maxRangeM,
+    coneOfSilenceHalfAngleDeg,
+    weatherLossDb,
+    wavelengthMm: spec.wavelengthM * 1000,
+    freqGHz: spec.freqGHz,
+  };
+}
+
+export function computeAESARadarPhysics(
+  params: AESARadarParams,
+  uavPosMeters: { x: number; y: number; z: number },
+  uavSpeedMs: number,
+  isNLOS: boolean,
+  scanAzimuthDeg: number,
+  birds: BirdBlip[]
+): AESARadarTelemetry {
+  const metrics = getAESARadarDomeMetrics(params);
+  const horizDistM = Math.hypot(uavPosMeters.x, uavPosMeters.z);
+  const slantDistM = Math.max(5, Math.hypot(horizDistM, uavPosMeters.y));
+  const uavAzimuthDeg = xzToAzimuthDeg(uavPosMeters.x, uavPosMeters.z);
+  const uavElevationDeg = (Math.atan2(uavPosMeters.y, Math.max(0.1, horizDistM)) * 180) / Math.PI;
+
+  const inConeOfSilence = uavElevationDeg > params.maxElevationDeg;
+  const sectorHalfAngle = 60;
+  const azDelta = angularDiffDeg(uavAzimuthDeg, params.arrayAzimuthDeg);
+  const inSector = params.arrayConfig === 'quad-360' || azDelta <= sectorHalfAngle;
+
+  const baseSnrDb = 13 + 40 * Math.log10(metrics.maxRangeM / Math.max(10, slantDistM));
+  const snrDb = isNLOS
+    ? -25
+    : inConeOfSilence || !inSector
+      ? Math.min(-6, baseSnrDb - 26)
+      : Math.max(-20, Math.min(55, baseSnrDb));
+
+  let status: AESARadarTelemetry['status'] = 'TRACKING';
+  if (isNLOS) {
+    status = 'NLOS_BLOCKED';
+  } else if (inConeOfSilence) {
+    status = 'CONE_OF_SILENCE';
+  } else if (!inSector) {
+    status = 'OUT_OF_SECTOR';
+  } else if (slantDistM > metrics.maxRangeM) {
+    status = 'OUT_OF_RANGE';
+  }
+
+  return {
+    maxRangeM: metrics.maxRangeM,
+    coneOfSilenceHalfAngleDeg: metrics.coneOfSilenceHalfAngleDeg,
+    weatherLossDb: metrics.weatherLossDb,
+    wavelengthMm: metrics.wavelengthMm,
+    uavDistanceM: slantDistM,
+    uavAltitudeM: uavPosMeters.y,
+    uavAzimuthDeg,
+    uavElevationDeg,
+    uavSpeedMs,
+    snrDb,
+    isNLOS,
+    status,
+    scanAzimuthDeg,
+    birds,
+  };
+}
+
+/* ============================================================================
+ * SUBSYSTEM 3: EO/IR OPTICAL & THERMAL CAMERA (JOHNSON CRITERIA + ATMOSPHERE)
+ * ============================================================================ */
+
+export function getEOIRMetrics(params: EOIRCameraParams) {
+  const isIR = params.sensorMode !== 'eo';
+  // Base 1x horizontal FOV: EO 46°, Thermal LWIR 34°; shrinks inversely with optical zoom
+  const baseFovDeg = isIR ? 34 : 46;
+  const horizontalFovDeg = Math.max(1.4, baseFovDeg / Math.max(1, params.opticalZoom));
+  const verticalFovDeg = horizontalFovDeg * 0.62;
+
+  // Sensor horizontal pixel count (EO Full-HD 1920px vs Uncooled/Cooled LWIR 640px)
+  const sensorPixels = isIR ? 640 : 1920;
+
+  // Atmospheric extinction coefficient (km^-1): EO struggles heavily in fog/night; IR penetrates fog & thrives at night
+  let extinctionPerKm = 0.25;
+  let contrastBase = 100;
+  if (params.atmosphere === 'fog') {
+    extinctionPerKm = isIR ? 0.55 : 2.35;
+    contrastBase = isIR ? 84 : 38;
+  } else if (params.atmosphere === 'night') {
+    extinctionPerKm = isIR ? 0.18 : 2.9;
+    contrastBase = isIR ? 98 : 16;
+  }
+
+  // Johnson Criteria Identification range (~10 pixels across a 0.5m UAV wingspan), modulated by atmospheric visibility
+  const fovRad = (horizontalFovDeg * Math.PI) / 180;
+  const uavSizeM = 0.52;
+  const opticalIdRangeM = (uavSizeM * sensorPixels) / (10 * 2 * Math.tan(fovRad / 2));
+  const visCapM =
+    params.atmosphere === 'clear'
+      ? isIR
+        ? 1450
+        : 1800
+      : params.atmosphere === 'fog'
+        ? isIR
+          ? 1100
+          : 340
+        : isIR
+          ? 1550
+          : 180;
+
+  const maxIdentificationRangeM = Math.max(
+    140,
+    Math.min(1800, Math.min(opticalIdRangeM, visCapM))
+  );
+
+  return {
+    isIR,
+    horizontalFovDeg,
+    verticalFovDeg,
+    sensorPixels,
+    extinctionPerKm,
+    contrastBase,
+    maxIdentificationRangeM,
+  };
+}
+
+export function computeEOIRPhysics(
+  params: EOIRCameraParams,
+  uavPosMeters: { x: number; y: number; z: number },
+  gimbalAzDeg: number,
+  gimbalElevDeg: number,
+  isNLOS: boolean
+): EOIRCameraTelemetry {
+  const m = getEOIRMetrics(params);
+  const horizDistM = Math.hypot(uavPosMeters.x, uavPosMeters.z);
+  const slantDistM = Math.max(8, Math.hypot(horizDistM, uavPosMeters.y));
+  const uavAzimuthDeg = xzToAzimuthDeg(uavPosMeters.x, uavPosMeters.z);
+  const uavElevationDeg = (Math.atan2(uavPosMeters.y, Math.max(0.1, horizDistM)) * 180) / Math.PI;
+
+  const dAz = signedAngularDiffDeg(uavAzimuthDeg, gimbalAzDeg);
+  const dElev = uavElevationDeg - gimbalElevDeg;
+  const uavOffsetFovX = dAz / Math.max(0.5, m.horizontalFovDeg / 2);
+  const uavOffsetFovY = dElev / Math.max(0.5, m.verticalFovDeg / 2);
+  const isInFov = Math.abs(uavOffsetFovX) <= 1.05 && Math.abs(uavOffsetFovY) <= 1.05;
+
+  // Beer-Lambert atmospheric transmittance: T = exp(-beta * R_km)
+  const distKm = slantDistM / 1000;
+  const transmittance = Math.exp(-m.extinctionPerKm * distKm);
+  const contrastScore = Math.max(0, Math.min(100, m.contrastBase * transmittance));
+
+  // Pixels subtended by 0.52m UAV across horizontal sensor plane
+  const fovRad = (m.horizontalFovDeg * Math.PI) / 180;
+  const angularWidthRad = 0.52 / slantDistM;
+  const pixelsOnTarget = Math.max(0.4, (angularWidthRad / fovRad) * m.sensorPixels);
+
+  let status: EOIRCameraTelemetry['status'] = 'IDENTIFIED';
+  if (isNLOS) {
+    status = 'NLOS_BLOCKED';
+  } else if (!isInFov) {
+    status = 'OUT_OF_FOV';
+  } else if (contrastScore < 18) {
+    status = 'POOR_VISIBILITY';
+  } else if (pixelsOnTarget >= 11) {
+    status = 'IDENTIFIED';
+  } else if (pixelsOnTarget >= 5.5) {
+    status = 'RECOGNIZED';
+  } else {
+    status = 'DETECTED';
+  }
+
+  const lrfMeasuredM =
+    params.lrfEnabled && !isNLOS && isInFov && slantDistM <= 1900 ? slantDistM : null;
+
+  return {
+    maxIdentificationRangeM: m.maxIdentificationRangeM,
+    horizontalFovDeg: m.horizontalFovDeg,
+    verticalFovDeg: m.verticalFovDeg,
+    pixelsOnTarget,
+    contrastScore,
+    gimbalAzimuthDeg: gimbalAzDeg,
+    gimbalElevationDeg: gimbalElevDeg,
+    uavDistanceM: slantDistM,
+    uavAltitudeM: uavPosMeters.y,
+    uavAzimuthDeg,
+    uavElevationDeg,
+    uavOffsetFovX,
+    uavOffsetFovY,
+    isInFov,
+    isNLOS,
+    lrfMeasuredM,
+    status,
+  };
+}
+
+/* ============================================================================
+ * SUBSYSTEM 4: ELECTRONIC SUPPRESSION (RF JAMMING + GNSS SPOOFING + TAKEOVER)
+ * ============================================================================ */
+
+const WAVEFORM_GAIN_DB = {
+  barrage: -3.5,
+  sweeping: 0.5,
+  smart_hopping: 4.5,
+};
+
+const JAMMING_JS_THRESHOLD_DB = 3.0;
+
+export function getRFJammerMetrics(params: RFJammerParams) {
+  const jammerPowerDbm = 10 * Math.log10(Math.max(1, params.txPowerW) * 1000);
+  const antennaPeakGainDbi = params.antennaType === 'directional' ? 14.0 : 4.0;
+  const waveformGainDb = WAVEFORM_GAIN_DB[params.waveform];
+  const pilotEirpDbm = 31.0;
+
+  let effectiveRangeM = 750;
+  if (params.countermeasureMode === 'jamming') {
+    const advantageDb =
+      jammerPowerDbm + antennaPeakGainDbi + waveformGainDb - pilotEirpDbm - JAMMING_JS_THRESHOLD_DB;
+    const rawRangeM = params.pilotDistanceM * Math.pow(10, advantageDb / 20);
+    effectiveRangeM = Math.max(140, Math.min(2000, rawRangeM));
+  } else if (params.countermeasureMode === 'gnss_spoofing') {
+    // GNSS Spoofing requires only low/medium power because true GNSS satellite signal is -130 dBm at ground
+    const spoofScale = Math.pow(10, (params.spoofPowerAdvantageDb + antennaPeakGainDbi - 10) / 28);
+    effectiveRangeM = Math.max(320, Math.min(2100, 680 * spoofScale));
+  } else {
+    // Protocol Cyber Takeover (SDR packet injection): depends on link margin and directional gain
+    const protoFactor =
+      params.takeoverProtocol === 'ocusync'
+        ? 1.05
+        : params.takeoverProtocol === 'mavlink'
+          ? 1.18
+          : 0.85;
+    const txFactor = Math.sqrt(params.txPowerW / 40);
+    const antFactor = params.antennaType === 'directional' ? 1.35 : 0.82;
+    effectiveRangeM = Math.max(260, Math.min(1800, 680 * protoFactor * txFactor * antFactor));
+  }
+
+  return {
+    jammerPowerDbm,
+    antennaPeakGainDbi,
+    waveformGainDb,
+    pilotEirpDbm,
+    effectiveRangeM,
+  };
+}
+
+export function computeRFJammerPhysics(
+  params: RFJammerParams,
+  uavPosMeters: { x: number; y: number; z: number },
+  pilotPosMeters: { x: number; z: number },
+  aimAzimuthDeg: number,
+  isNLOS: boolean,
+  sweepPhase: number,
+  takeoverProgressPct: number
+): RFJammerTelemetry {
+  const metrics = getRFJammerMetrics(params);
+
+  const jammerToUavDistanceM = Math.max(
+    10,
+    Math.hypot(uavPosMeters.x, uavPosMeters.y, uavPosMeters.z)
+  );
+  const pilotToUavDistanceM = Math.max(
+    10,
+    Math.hypot(
+      uavPosMeters.x - pilotPosMeters.x,
+      uavPosMeters.y,
+      uavPosMeters.z - pilotPosMeters.z
+    )
+  );
+
+  const uavAzimuthDeg = xzToAzimuthDeg(uavPosMeters.x, uavPosMeters.z);
+  const aimErrorDeg = angularDiffDeg(uavAzimuthDeg, aimAzimuthDeg);
+  const beamHalfAngleDeg = 24;
+  const isAimedAtUav = params.antennaType === 'omni' || aimErrorDeg <= beamHalfAngleDeg;
+
+  let effectiveJammerGainDbi = metrics.antennaPeakGainDbi;
+  if (params.antennaType === 'directional') {
+    if (aimErrorDeg <= beamHalfAngleDeg) {
+      const t = aimErrorDeg / beamHalfAngleDeg;
+      effectiveJammerGainDbi = metrics.antennaPeakGainDbi - 3 * t * t;
+    } else {
+      effectiveJammerGainDbi = -10;
+    }
+  }
+
+  const fsplJammerUav = 40.23 + 20 * Math.log10(jammerToUavDistanceM);
+  const fsplPilotUav = 40.23 + 20 * Math.log10(pilotToUavDistanceM);
+  const nlosPenaltyDb = isNLOS ? 18 : 0;
+
+  const pilotSignalAtUavDbm = metrics.pilotEirpDbm - fsplPilotUav;
+  const jammerPowerAtUavDbm = params.txEnabled
+    ? metrics.jammerPowerDbm +
+      effectiveJammerGainDbi +
+      metrics.waveformGainDb -
+      fsplJammerUav -
+      nlosPenaltyDb
+    : -135;
+
+  const jsRatioDb = params.txEnabled ? jammerPowerAtUavDbm - pilotSignalAtUavDbm : -99;
+
+  // Safe Zone coordinates in local meters
+  const safeZoneRelMeters = azimuthToXZ(params.safeZoneAzimuthDeg, params.safeZoneDistanceM);
+
+  // GNSS Spoofing Margin over true satellite signal (-130 dBm):
+  // Drops with distance & -18 dB NLOS penalty & off-axis directional lobe
+  const distLossSpoof = 20 * Math.log10(Math.max(100, jammerToUavDistanceM) / 450);
+  const offAxisPenalty = isAimedAtUav ? 0 : 18;
+  const spoofMarginDb = params.txEnabled
+    ? params.spoofPowerAdvantageDb - distLossSpoof - nlosPenaltyDb - offAxisPenalty
+    : -30;
+  const spoofLocked =
+    params.countermeasureMode === 'gnss_spoofing' && params.txEnabled && spoofMarginDb >= 2.0;
+
+  // Protocol Takeover eligibility & phase
+  const inTakeoverRange =
+    params.countermeasureMode === 'takeover' &&
+    params.txEnabled &&
+    isAimedAtUav &&
+    !isNLOS &&
+    jammerToUavDistanceM <= metrics.effectiveRangeM;
+
+  let takeoverPhase: TakeoverPhase = 'IDLE';
+  if (params.countermeasureMode === 'takeover' && params.txEnabled) {
+    if (isNLOS || !isAimedAtUav || jammerToUavDistanceM > metrics.effectiveRangeM) {
+      takeoverPhase = 'BLOCKED';
+    } else if (takeoverProgressPct >= 100) {
+      takeoverPhase = 'HIJACKED';
+    } else if (takeoverProgressPct >= 42) {
+      takeoverPhase = 'INJECTING';
+    } else {
+      takeoverPhase = 'SCANNING';
+    }
+  }
+
+  let isJammingEffective = false;
+  let failSafeState: UAVFailSafeState = 'NORMAL';
+
+  if (params.countermeasureMode === 'jamming') {
+    const hasRC = params.bandRC24 || params.bandRC58;
+    const hasGNSS = params.bandGNSS;
+    isJammingEffective =
+      params.txEnabled && (hasRC || hasGNSS) && jsRatioDb >= JAMMING_JS_THRESHOLD_DB;
+    if (isJammingEffective) {
+      if (hasRC && hasGNSS) failSafeState = 'FORCED_LANDING';
+      else if (hasRC) failSafeState = 'RTH';
+      else if (hasGNSS) failSafeState = 'ATTI';
+    }
+  } else if (params.countermeasureMode === 'gnss_spoofing') {
+    isJammingEffective = spoofLocked;
+    if (spoofLocked) {
+      failSafeState =
+        params.spoofScenario === 'safe_zone' ? 'SPOOFED_REDIRECT' : 'SPOOFED_PUSHBACK';
+    }
+  } else if (params.countermeasureMode === 'takeover') {
+    isJammingEffective = inTakeoverRange && takeoverProgressPct >= 100;
+    if (isJammingEffective) {
+      failSafeState = 'TAKEOVER_CONTROL';
+    }
+  }
+
+  const capturedTargetId =
+    params.takeoverProtocol === 'ocusync'
+      ? 'DJI-O3-7A4F'
+      : params.takeoverProtocol === 'mavlink'
+        ? 'MAV-SYS-01'
+        : 'UAV-AP-88C2';
+
+  return {
+    countermeasureMode: params.countermeasureMode,
+    effectiveRangeM: metrics.effectiveRangeM,
+    jsRatioDb,
+    jammerPowerAtUavDbm,
+    pilotSignalAtUavDbm,
+    jammerToUavDistanceM,
+    pilotToUavDistanceM,
+    uavAltitudeM: uavPosMeters.y,
+    uavAzimuthDeg,
+    aimAzimuthDeg,
+    isAimedAtUav,
+    isNLOS,
+    nlosPenaltyDb,
+    isJammingEffective,
+    failSafeState,
+    sweepPhase,
+    spoofMarginDb,
+    spoofLocked,
+    spoofCodeOffsetChips: spoofLocked ? 1.45 : 0,
+    safeZoneRelMeters,
+    takeoverPhase,
+    takeoverProgressPct,
+    capturedTargetId,
+  };
+}

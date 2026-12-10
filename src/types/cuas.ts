@@ -1,0 +1,225 @@
+export type SubsystemId = 'rf-sensor' | 'aesa-radar' | 'eo-ir' | 'rf-jammer';
+
+export type MapLayerType = 'dark' | 'satellite' | 'street';
+
+export interface StationCoords {
+  lat: number;
+  lng: number;
+}
+
+/* ---------- Subsystem 1: RF Sensor ---------- */
+export type RFAntennaType = 'omni' | 'sector';
+export type RFScanBand = '900' | '2400' | '5800';
+export type RFEnvironment = 'open' | 'suburban' | 'urban';
+
+export interface RFSensorParams {
+  antennaType: RFAntennaType;
+  sectorAzimuthDeg: number; // 0 - 360
+  antennaGainDbi: number; // 0 - 18 dBi
+  scanBandMHz: RFScanBand;
+  sensitivityDbm: number; // -110 to -75 dBm
+  environment: RFEnvironment;
+  uavOrbitDistanceM: number; // 80 - 1600 m
+  uavAltitudeM: number; // 20 - 300 m
+}
+
+export type RFDetectionStatus =
+  | 'DETECTED'
+  | 'CONE_OF_SILENCE'
+  | 'OUT_OF_RANGE'
+  | 'OUT_OF_SECTOR'
+  | 'NLOS_WEAK';
+
+export interface RFSensorTelemetry {
+  maxRangeM: number;
+  verticalBeamwidthDeg: number;
+  coneOfSilenceHalfAngleDeg: number;
+  maxElevationDeg: number;
+  pathLossExponent: number;
+  uavDistanceM: number;
+  uavAltitudeM: number;
+  uavAzimuthDeg: number;
+  uavElevationDeg: number;
+  rxPowerDbm: number;
+  snrMarginDb: number;
+  isNLOS: boolean;
+  status: RFDetectionStatus;
+}
+
+/* ---------- Subsystem 2: AESA Radar ---------- */
+export type AESAArrayConfig = 'single-120' | 'quad-360';
+export type AESABand = 'S' | 'X' | 'Ku';
+export type WeatherCondition = 'clear' | 'moderate_rain' | 'storm';
+
+export interface AESARadarParams {
+  arrayConfig: AESAArrayConfig;
+  arrayAzimuthDeg: number; // center azimuth when single-120
+  band: AESABand;
+  weather: WeatherCondition;
+  txPowerW: number; // 50 - 1000 W
+  antennaGainDb: number; // 20 - 38 dB
+  maxElevationDeg: number; // 35 - 75 deg
+  uavRcsM2: number; // 0.005 - 0.5 m²
+  enableBirds: boolean;
+  uavOrbitDistanceM: number;
+  uavAltitudeM: number;
+}
+
+export type RadarTrackStatus =
+  | 'TRACKING'
+  | 'NLOS_BLOCKED'
+  | 'CONE_OF_SILENCE'
+  | 'OUT_OF_RANGE'
+  | 'OUT_OF_SECTOR';
+
+export interface BirdBlip {
+  id: number;
+  distanceM: number;
+  azimuthDeg: number;
+  altitudeM: number;
+  rcsM2: number;
+}
+
+export interface AESARadarTelemetry {
+  maxRangeM: number;
+  coneOfSilenceHalfAngleDeg: number;
+  weatherLossDb: number;
+  wavelengthMm: number;
+  uavDistanceM: number;
+  uavAltitudeM: number;
+  uavAzimuthDeg: number;
+  uavElevationDeg: number;
+  uavSpeedMs: number;
+  snrDb: number;
+  isNLOS: boolean;
+  status: RadarTrackStatus;
+  scanAzimuthDeg: number;
+  birds: BirdBlip[];
+}
+
+/* ---------- Subsystem 3: EO/IR Optical & Thermal Camera ---------- */
+export type EOIRSensorMode = 'eo' | 'ir_white_hot' | 'ir_ironbow';
+export type EOIRAtmosphere = 'clear' | 'fog' | 'night';
+
+export interface EOIRCameraParams {
+  sensorMode: EOIRSensorMode;
+  opticalZoom: number; // 1x - 40x
+  atmosphere: EOIRAtmosphere;
+  autoTrack: boolean;
+  manualAzimuthDeg: number;
+  manualElevationDeg: number;
+  lrfEnabled: boolean; // Laser Rangefinder
+  uavOrbitDistanceM: number;
+  uavAltitudeM: number;
+}
+
+export type EOIRTrackStatus =
+  | 'IDENTIFIED'
+  | 'RECOGNIZED'
+  | 'DETECTED'
+  | 'NLOS_BLOCKED'
+  | 'OUT_OF_FOV'
+  | 'POOR_VISIBILITY';
+
+export interface EOIRCameraTelemetry {
+  maxIdentificationRangeM: number;
+  horizontalFovDeg: number;
+  verticalFovDeg: number;
+  pixelsOnTarget: number;
+  contrastScore: number; // 0..100
+  gimbalAzimuthDeg: number;
+  gimbalElevationDeg: number;
+  uavDistanceM: number;
+  uavAltitudeM: number;
+  uavAzimuthDeg: number;
+  uavElevationDeg: number;
+  uavOffsetFovX: number; // -1..+1 normalized within camera reticle
+  uavOffsetFovY: number; // -1..+1 normalized within camera reticle
+  isInFov: boolean;
+  isNLOS: boolean;
+  lrfMeasuredM: number | null;
+  status: EOIRTrackStatus;
+}
+
+/* ---------- Subsystem 4: Electronic Suppression (Jamming / GNSS Spoofing / Takeover) ---------- */
+export type CountermeasureMode = 'jamming' | 'gnss_spoofing' | 'takeover';
+export type JammerAntennaType = 'omni' | 'directional';
+export type JammerWaveform = 'barrage' | 'sweeping' | 'smart_hopping';
+export type SpoofingScenario = 'safe_zone' | 'geofence_push';
+export type TakeoverCommand = 'hover' | 'escort_safe_zone' | 'manual_steer';
+export type TakeoverPhase = 'IDLE' | 'SCANNING' | 'INJECTING' | 'HIJACKED' | 'BLOCKED';
+
+export type UAVFailSafeState =
+  | 'NORMAL'
+  | 'RTH'
+  | 'FORCED_LANDING'
+  | 'ATTI'
+  | 'SPOOFED_REDIRECT'
+  | 'SPOOFED_PUSHBACK'
+  | 'TAKEOVER_CONTROL';
+
+export interface RFJammerParams {
+  countermeasureMode: CountermeasureMode;
+  txEnabled: boolean;
+  antennaType: JammerAntennaType;
+  autoTrack: boolean;
+  manualAzimuthDeg: number;
+  // RF Jamming parameters
+  bandRC24: boolean;
+  bandRC58: boolean;
+  bandGNSS: boolean;
+  waveform: JammerWaveform;
+  txPowerW: number; // 10 - 100 W
+  pilotDistanceM: number; // 150 - 900 m
+  // GNSS Spoofing parameters
+  spoofScenario: SpoofingScenario;
+  spoofPowerAdvantageDb: number; // +3 to +25 dB over true satellite signal
+  safeZoneAzimuthDeg: number; // 0 - 360 deg
+  safeZoneDistanceM: number; // 150 - 650 m
+  // Protocol Takeover parameters
+  takeoverCommand: TakeoverCommand;
+  takeoverProtocol: 'ocusync' | 'mavlink' | 'wifi_rc';
+  takeoverManualAzDeg: number;
+  takeoverManualDistM: number;
+  takeoverManualAltM: number;
+}
+
+export interface RFJammerTelemetry {
+  countermeasureMode: CountermeasureMode;
+  effectiveRangeM: number;
+  jsRatioDb: number;
+  jammerPowerAtUavDbm: number;
+  pilotSignalAtUavDbm: number;
+  jammerToUavDistanceM: number;
+  pilotToUavDistanceM: number;
+  uavAltitudeM: number;
+  uavAzimuthDeg: number;
+  aimAzimuthDeg: number;
+  isAimedAtUav: boolean;
+  isNLOS: boolean;
+  nlosPenaltyDb: number;
+  isJammingEffective: boolean;
+  failSafeState: UAVFailSafeState;
+  sweepPhase: number; // 0..1 for HUD animation
+  // GNSS Spoofing live readouts
+  spoofMarginDb: number;
+  spoofLocked: boolean;
+  spoofCodeOffsetChips: number;
+  safeZoneRelMeters: { x: number; z: number };
+  // Protocol Takeover live readouts
+  takeoverPhase: TakeoverPhase;
+  takeoverProgressPct: number; // 0..100
+  capturedTargetId: string;
+}
+
+/* ---------- Unified Live Telemetry Snapshot ---------- */
+export interface SimulationTelemetry {
+  subsystem: SubsystemId;
+  activeRadiusM: number;
+  uavRelMeters: { x: number; y: number; z: number };
+  pilotRelMeters: { x: number; z: number };
+  rfSensor: RFSensorTelemetry;
+  aesaRadar: AESARadarTelemetry;
+  eoIr: EOIRCameraTelemetry;
+  rfJammer: RFJammerTelemetry;
+}

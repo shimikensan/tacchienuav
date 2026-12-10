@@ -1,0 +1,6 @@
+{
+  "name": "C-UAS 3D Tactical Simulator",
+  "description": "Ứng dụng mô phỏng 3D tác chiến điện tử chống UAV tích hợp Cảm biến RF, Radar Mảng Pha AESA và Thiết bị Gây nhiễu RF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

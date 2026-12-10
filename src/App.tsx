@@ -1,0 +1,509 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Building2,
+  Camera,
+  MapPin,
+  Radar,
+  Radio,
+  RotateCcw,
+  ShieldCheck,
+  Zap,
+} from 'lucide-react';
+import type {
+  AESARadarParams,
+  EOIRCameraParams,
+  MapLayerType,
+  RFJammerParams,
+  RFSensorParams,
+  SimulationTelemetry,
+  StationCoords,
+  SubsystemId,
+} from './types/cuas';
+import { SceneManager } from './simulators/SceneManager';
+import { LeafletMiniMap } from './components/LeafletMiniMap';
+import { SpectrumHUD } from './components/SpectrumHUD';
+import { ControlPanel } from './components/ControlPanel';
+
+const HANOI_CENTER: StationCoords = {
+  lat: 21.0369,
+  lng: 105.8347,
+};
+
+const INITIAL_RF_SENSOR: RFSensorParams = {
+  antennaType: 'omni',
+  sectorAzimuthDeg: 45,
+  antennaGainDbi: 6,
+  scanBandMHz: '2400',
+  sensitivityDbm: -96,
+  environment: 'open',
+  uavOrbitDistanceM: 460,
+  uavAltitudeM: 110,
+};
+
+const INITIAL_AESA_RADAR: AESARadarParams = {
+  arrayConfig: 'single-120',
+  arrayAzimuthDeg: 40,
+  band: 'X',
+  weather: 'clear',
+  txPowerW: 300,
+  antennaGainDb: 30,
+  maxElevationDeg: 58,
+  uavRcsM2: 0.05,
+  enableBirds: true,
+  uavOrbitDistanceM: 480,
+  uavAltitudeM: 105,
+};
+
+const INITIAL_EO_IR: EOIRCameraParams = {
+  sensorMode: 'ir_ironbow',
+  opticalZoom: 8,
+  atmosphere: 'clear',
+  autoTrack: true,
+  manualAzimuthDeg: 40,
+  manualElevationDeg: 14,
+  lrfEnabled: true,
+  uavOrbitDistanceM: 420,
+  uavAltitudeM: 100,
+};
+
+const INITIAL_RF_JAMMER: RFJammerParams = {
+  countermeasureMode: 'jamming',
+  txEnabled: false,
+  antennaType: 'directional',
+  autoTrack: true,
+  manualAzimuthDeg: 45,
+  bandRC24: true,
+  bandRC58: true,
+  bandGNSS: false,
+  waveform: 'smart_hopping',
+  txPowerW: 45,
+  pilotDistanceM: 520,
+  spoofScenario: 'safe_zone',
+  spoofPowerAdvantageDb: 12,
+  safeZoneAzimuthDeg: 125,
+  safeZoneDistanceM: 320,
+  takeoverCommand: 'escort_safe_zone',
+  takeoverProtocol: 'ocusync',
+  takeoverManualAzDeg: 90,
+  takeoverManualDistM: 280,
+  takeoverManualAltM: 65,
+};
+
+const SUBSYSTEM_TABS: { id: SubsystemId; label: string }[] = [
+  { id: 'rf-sensor', label: 'Cảm biến RF' },
+  { id: 'aesa-radar', label: 'Radar AESA' },
+  { id: 'eo-ir', label: 'Camera EO/IR' },
+  { id: 'rf-jammer', label: 'Chế áp & Takeover' },
+];
+
+export default function App() {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const sceneManagerRef = useRef<SceneManager | null>(null);
+
+  const [subsystem, setSubsystem] = useState<SubsystemId>('rf-sensor');
+  const [urbanMode, setUrbanMode] = useState<boolean>(false);
+  const [coords, setCoords] = useState<StationCoords>(HANOI_CENTER);
+  const [mapLayer, setMapLayer] = useState<MapLayerType>('dark');
+  const [panelCollapsed, setPanelCollapsed] = useState<boolean>(false);
+
+  const [rfSensor, setRFSensor] = useState<RFSensorParams>(INITIAL_RF_SENSOR);
+  const [aesaRadar, setAESARadar] = useState<AESARadarParams>(INITIAL_AESA_RADAR);
+  const [eoIr, setEOIR] = useState<EOIRCameraParams>(INITIAL_EO_IR);
+  const [rfJammer, setRFJammer] = useState<RFJammerParams>(INITIAL_RF_JAMMER);
+
+  const [telemetry, setTelemetry] = useState<SimulationTelemetry | null>(null);
+
+  // Mount Three.js SceneManager once in dedicated isolated canvas container
+  useEffect(() => {
+    const container = viewportRef.current;
+    if (!container) return;
+
+    const manager = new SceneManager(
+      container,
+      {
+        subsystem,
+        urbanMode,
+        coords,
+        mapLayer,
+        rfSensor,
+        aesaRadar,
+        eoIr,
+        rfJammer,
+      },
+      (snapshot) => {
+        setTelemetry(snapshot);
+      }
+    );
+
+    sceneManagerRef.current = manager;
+
+    return () => {
+      manager.dispose();
+      sceneManagerRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Push reactive state changes to SceneManager (triggers GSAP 3D morphs & tile sync)
+  useEffect(() => {
+    sceneManagerRef.current?.updateConfig({
+      subsystem,
+      urbanMode,
+      coords,
+      mapLayer,
+      rfSensor,
+      aesaRadar,
+      eoIr,
+      rfJammer,
+    });
+  }, [subsystem, urbanMode, coords, mapLayer, rfSensor, aesaRadar, eoIr, rfJammer]);
+
+  const handleChangeRFSensor = useCallback((patch: Partial<RFSensorParams>) => {
+    setRFSensor((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleChangeAESARadar = useCallback((patch: Partial<AESARadarParams>) => {
+    setAESARadar((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleChangeEOIR = useCallback((patch: Partial<EOIRCameraParams>) => {
+    setEOIR((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleChangeRFJammer = useCallback((patch: Partial<RFJammerParams>) => {
+    setRFJammer((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleResetCamera = useCallback(() => {
+    sceneManagerRef.current?.resetCamera();
+  }, []);
+
+  const handleResetUAV = useCallback(() => {
+    sceneManagerRef.current?.resetUAV();
+  }, []);
+
+  // Compute crisp live tactical status banner for top-left HUD corner
+  const alertInfo = (() => {
+    if (!telemetry) return null;
+    if (subsystem === 'rf-sensor') {
+      const st = telemetry.rfSensor.status;
+      if (st === 'DETECTED') {
+        return {
+          tone: 'cyan',
+          title: 'PHÁT HIỆN TÍN HIỆU UAV',
+          detail: `DF ${Math.round(telemetry.rfSensor.uavAzimuthDeg)}° · ${telemetry.rfSensor.rxPowerDbm.toFixed(1)} dBm · Cự ly ${Math.round(telemetry.rfSensor.uavDistanceM)} m`,
+        };
+      }
+      if (st === 'CONE_OF_SILENCE') {
+        return {
+          tone: 'rose',
+          title: 'UAV TRONG VÙNG MÙ ĐỈNH ĐẦU',
+          detail: `Góc ngẩng ${telemetry.rfSensor.uavElevationDeg.toFixed(0)}° vượt giới hạn ${telemetry.rfSensor.maxElevationDeg.toFixed(0)}°`,
+        };
+      }
+      if (st === 'NLOS_WEAK') {
+        return {
+          tone: 'amber',
+          title: 'SUY HAO DO CHE KHUẤT ĐÔ THỊ (NLOS)',
+          detail: `Suy giảm tín hiệu qua vật cản tòa nhà`,
+        };
+      }
+      return null;
+    }
+
+    if (subsystem === 'aesa-radar') {
+      const st = telemetry.aesaRadar.status;
+      if (st === 'TRACKING') {
+        return {
+          tone: 'rose',
+          title: 'KHÓA BÁM MỤC TIÊU AESA',
+          detail: `Cự ly ${Math.round(telemetry.aesaRadar.uavDistanceM)} m · Cao ${Math.round(telemetry.aesaRadar.uavAltitudeM)} m · SNR ${telemetry.aesaRadar.snrDb.toFixed(1)} dB`,
+        };
+      }
+      if (st === 'NLOS_BLOCKED') {
+        return {
+          tone: 'amber',
+          title: 'NLOS – MẤT KHÓA DO CHE KHUẤT TÒA NHÀ',
+          detail: `Tia Radar bị chặn bởi công trình đô thị`,
+        };
+      }
+      if (st === 'CONE_OF_SILENCE') {
+        return {
+          tone: 'amber',
+          title: 'UAV VÀO VÙNG MÙ HÌNH NÓN ĐỈNH ĐẦU',
+          detail: `Góc ngẩng ${telemetry.aesaRadar.uavElevationDeg.toFixed(0)}° > ${aesaRadar.maxElevationDeg}°`,
+        };
+      }
+      return null;
+    }
+
+    if (subsystem === 'eo-ir') {
+      const st = telemetry.eoIr.status;
+      const lrfStr =
+        telemetry.eoIr.lrfMeasuredM !== null
+          ? `LRF ${Math.round(telemetry.eoIr.lrfMeasuredM)} m`
+          : `Cự ly ${Math.round(telemetry.eoIr.uavDistanceM)} m`;
+      if (st === 'IDENTIFIED') {
+        return {
+          tone: 'orange',
+          title: 'XÁC MINH QUANG – NHIỆT (DRI ID)',
+          detail: `${lrfStr} · ${telemetry.eoIr.pixelsOnTarget.toFixed(0)} px trên mục tiêu · Tương phản ${Math.round(telemetry.eoIr.contrastScore)}%`,
+        };
+      }
+      if (st === 'RECOGNIZED') {
+        return {
+          tone: 'cyan',
+          title: 'NHẬN DẠNG MỤC TIÊU EO/IR',
+          detail: `${lrfStr} · Tăng zoom quang học để định danh chi tiết UAV`,
+        };
+      }
+      if (st === 'NLOS_BLOCKED') {
+        return {
+          tone: 'amber',
+          title: 'NLOS – TÒA NHÀ CHE KHUẤT ĐƯỜNG NGẮM',
+          detail: `Camera quang học/hồng ngoại bị chắn tầm nhìn trực tiếp`,
+        };
+      }
+      if (st === 'POOR_VISIBILITY') {
+        return {
+          tone: 'rose',
+          title: 'TẦM NHÌN QUANG HỌC QUÁ KÉM',
+          detail: `Chuyển sang kênh Hồng ngoại (IR) để xuyên sương mù / ban đêm`,
+        };
+      }
+      return null;
+    }
+
+    // Electronic Suppression (Jamming / GNSS Spoofing / Cyber Takeover)
+    const fs = telemetry.rfJammer.failSafeState;
+    if (fs === 'TAKEOVER_CONTROL') {
+      const cmdLabel =
+        rfJammer.takeoverCommand === 'hover'
+          ? 'Treo cố định tại chỗ'
+          : rfJammer.takeoverCommand === 'escort_safe_zone'
+            ? 'Đang áp giải về Bãi đáp H'
+            : 'Đang lái thủ công từ trạm chỉ huy';
+      return {
+        tone: 'cyan',
+        title: `ĐÃ CHIẾM QUYỀN ĐIỀU KHIỂN — ${telemetry.rfJammer.capturedTargetId}`,
+        detail: `Cắt kết nối Pilot · ${cmdLabel}`,
+      };
+    }
+    if (
+      rfJammer.countermeasureMode === 'takeover' &&
+      rfJammer.txEnabled &&
+      (telemetry.rfJammer.takeoverPhase === 'SCANNING' ||
+        telemetry.rfJammer.takeoverPhase === 'INJECTING')
+    ) {
+      return {
+        tone: 'amber',
+        title: `ĐANG KHAI THÁC GIAO THỨC (${Math.round(telemetry.rfJammer.takeoverProgressPct)}%)`,
+        detail: `Bơm gói tin ${rfJammer.takeoverProtocol.toUpperCase()} để chiếm phiên điều khiển UAV`,
+      };
+    }
+    if (fs === 'SPOOFED_REDIRECT') {
+      return {
+        tone: 'purple',
+        title: 'GNSS SPOOFING — DẪN DỤ VỀ VÙNG AN TOÀN (H)',
+        detail: `Lấn át vệ tinh +${telemetry.rfJammer.spoofMarginDb.toFixed(1)} dB · Đang ép UAV hạ cánh tại bãi H`,
+      };
+    }
+    if (fs === 'SPOOFED_PUSHBACK') {
+      return {
+        tone: 'purple',
+        title: 'GNSS SPOOFING — ĐẨY KHỎI VÙNG CẤM BAY',
+        detail: `Lấn át vệ tinh +${telemetry.rfJammer.spoofMarginDb.toFixed(1)} dB · Đẩy UAV rời xa mục tiêu bảo vệ`,
+      };
+    }
+    if (fs === 'FORCED_LANDING') {
+      return {
+        tone: 'rose',
+        title: 'CHẾ ÁP THÀNH CÔNG — FORCED LANDING',
+        detail: `Mất RC + GNSS (J/S +${telemetry.rfJammer.jsRatioDb.toFixed(1)} dB) · UAV hạ cánh cưỡng bức tại chỗ`,
+      };
+    }
+    if (fs === 'RTH') {
+      return {
+        tone: 'amber',
+        title: 'CHẾ ÁP RC — KÍCH HOẠT RTH',
+        detail: `Mất sóng điều khiển (J/S +${telemetry.rfJammer.jsRatioDb.toFixed(1)} dB) · UAV quay về vị trí Pilot`,
+      };
+    }
+    if (fs === 'ATTI') {
+      return {
+        tone: 'purple',
+        title: 'CHẾ ÁP GNSS — CHẾ ĐỘ ATTI',
+        detail: `Mất định vị vệ tinh · UAV trôi dạt mất ổn định theo gió`,
+      };
+    }
+    if (rfJammer.txEnabled && telemetry.rfJammer.isNLOS) {
+      return {
+        tone: 'amber',
+        title: 'CHÙM PHÁT XẠ BỊ CHE KHUẤT (NLOS +18 dB)',
+        detail: `Suy hao công trình đô thị làm giảm hiệu quả chế áp`,
+      };
+    }
+    return null;
+  })();
+
+  return (
+    <div className="relative h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
+      {/* Full-Screen 3D Three.js Tactical Viewport */}
+      <div
+        ref={viewportRef}
+        className="fixed inset-0 z-0 h-full w-full"
+        aria-label="Không gian mô phỏng chiến thuật 3D"
+      />
+
+      {/* Top Command Navigation Bar */}
+      <header className="fixed top-0 left-0 right-0 z-30 h-14 px-4 flex items-center justify-between gap-3 border-b border-slate-700/80 bg-slate-900/85 backdrop-blur-md">
+        {/* Brand Wordmark */}
+        <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
+          <ShieldCheck className="w-5 h-5 text-sky-400 shrink-0" />
+          <h1
+            className="text-sm xl:text-base font-bold tracking-wider text-slate-100 whitespace-nowrap"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            C-UAS 3D Tactical Simulator
+          </h1>
+        </div>
+
+        {/* 4 Subsystem Switcher Tabs */}
+        <nav
+          aria-label="Chuyển đổi phân hệ C-UAS"
+          className="flex items-center gap-1 p-1 rounded-lg bg-slate-950/85 border border-slate-800 shrink-0"
+        >
+          {SUBSYSTEM_TABS.map((tab) => {
+            const active = subsystem === tab.id;
+            const activeStyle =
+              tab.id === 'rf-sensor'
+                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
+                : tab.id === 'aesa-radar'
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                  : tab.id === 'eo-ir'
+                    ? 'bg-orange-500/20 text-orange-300 border-orange-500/50'
+                    : 'bg-amber-500/20 text-amber-300 border-amber-500/50';
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSubsystem(tab.id)}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? activeStyle
+                    : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
+                }`}
+              >
+                {tab.id === 'rf-sensor' && <Radio className="w-3.5 h-3.5 shrink-0" />}
+                {tab.id === 'aesa-radar' && <Radar className="w-3.5 h-3.5 shrink-0" />}
+                {tab.id === 'eo-ir' && <Camera className="w-3.5 h-3.5 shrink-0" />}
+                {tab.id === 'rf-jammer' && <Zap className="w-3.5 h-3.5 shrink-0" />}
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Right Tactical Actions & Station Coordinates */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setUrbanMode((v) => !v)}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              urbanMode
+                ? 'bg-amber-500/20 border-amber-500/60 text-amber-200'
+                : 'bg-slate-950/70 border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Đô thị 3D (LOS)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResetCamera}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-700/80 bg-slate-950/70 text-slate-300 hover:text-white hover:border-slate-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+            <span>Reset Camera</span>
+          </button>
+
+          <div className="hidden 2xl:flex items-center gap-1.5 pl-2 border-l border-slate-700/80 text-[11px] font-mono tabular-nums text-slate-300 whitespace-nowrap shrink-0">
+            <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>
+              {coords.lat.toFixed(4)}°N, {coords.lng.toFixed(4)}°E
+            </span>
+          </div>
+        </div>
+      </header>
+
+      {/* Top-Left Live Tactical Alert Callout (Appears on Active Detection / NLOS / Fail-Safe) */}
+      {alertInfo && (
+        <div
+          role="status"
+          className={`fixed top-16 left-3 z-20 max-w-[350px] rounded-lg border px-3 py-2 backdrop-blur-md shadow-xl ${
+            alertInfo.tone === 'cyan'
+              ? 'border-cyan-500/50 bg-slate-900/85 text-cyan-200'
+              : alertInfo.tone === 'rose'
+                ? 'border-rose-500/60 bg-slate-900/90 text-rose-200'
+                : alertInfo.tone === 'purple'
+                  ? 'border-purple-500/60 bg-slate-900/90 text-purple-200'
+                  : alertInfo.tone === 'orange'
+                    ? 'border-orange-500/60 bg-slate-900/90 text-orange-200'
+                    : 'border-amber-500/60 bg-slate-900/90 text-amber-200'
+          }`}
+        >
+          <div className="flex items-center gap-2 text-[11px] font-bold tracking-wide">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>{alertInfo.title}</span>
+          </div>
+          <div className="mt-0.5 font-mono text-[10px] tabular-nums text-slate-300">
+            {alertInfo.detail}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom-Left: Interactive Leaflet Mini-Map */}
+      <LeafletMiniMap
+        coords={coords}
+        mapLayer={mapLayer}
+        subsystem={subsystem}
+        rfSensor={rfSensor}
+        aesaRadar={aesaRadar}
+        eoIr={eoIr}
+        rfJammer={rfJammer}
+        telemetry={telemetry}
+        onSelectCoords={setCoords}
+        onChangeMapLayer={setMapLayer}
+      />
+
+      {/* Right Collapsible Parameter Panel */}
+      <ControlPanel
+        subsystem={subsystem}
+        collapsed={panelCollapsed}
+        onToggleCollapsed={() => setPanelCollapsed((v) => !v)}
+        rfSensor={rfSensor}
+        onChangeRFSensor={handleChangeRFSensor}
+        aesaRadar={aesaRadar}
+        onChangeAESARadar={handleChangeAESARadar}
+        eoIr={eoIr}
+        onChangeEOIR={handleChangeEOIR}
+        rfJammer={rfJammer}
+        onChangeRFJammer={handleChangeRFJammer}
+        telemetry={telemetry}
+        onResetUAV={handleResetUAV}
+      />
+
+      {/* Bottom-Right: Real-Time Canvas 2D Analysis HUD */}
+      <SpectrumHUD
+        subsystem={subsystem}
+        rfSensor={rfSensor}
+        aesaRadar={aesaRadar}
+        eoIr={eoIr}
+        rfJammer={rfJammer}
+        telemetry={telemetry}
+      />
+    </div>
+  );
+}
