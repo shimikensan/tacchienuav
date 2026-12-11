@@ -205,6 +205,7 @@ export class SceneManager {
   private uavRig!: UAVModelRig;
   private uavDropLine!: THREE.Line;
   private uavGroundRing!: THREE.Mesh;
+  private autonomousPathLine!: THREE.Line;
   private birdAgents: BirdAgent[] = [];
   private birdsGroup = new THREE.Group();
 
@@ -862,6 +863,28 @@ export class SceneManager {
     this.uavGroundRing.position.y = 0.08;
     this.scene.add(this.uavGroundRing);
 
+    // Pre-programmed 4-waypoint autonomous loop (dashed amber trajectory)
+    const autoGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 6, -15),
+      new THREE.Vector3(15, 6, 0),
+      new THREE.Vector3(0, 6, 15),
+      new THREE.Vector3(-15, 6, 0),
+      new THREE.Vector3(0, 6, -15),
+    ]);
+    this.autonomousPathLine = new THREE.Line(
+      autoGeo,
+      new THREE.LineDashedMaterial({
+        color: 0xf59e0b,
+        dashSize: 1.6,
+        gapSize: 1.0,
+        transparent: true,
+        opacity: 0.78,
+      })
+    );
+    this.autonomousPathLine.computeLineDistances();
+    this.autonomousPathLine.visible = false;
+    this.scene.add(this.autonomousPathLine);
+
     // 5 Clutter Birds for AESA Radar comparison
     this.scene.add(this.birdsGroup);
     const birdConfigs = [
@@ -1089,10 +1112,11 @@ export class SceneManager {
       this.fusionTrackRing.visible = false;
     }
 
+    const isSilentAutonomous = cfg.rfSensor.uavFlightMode === 'autonomous_silent';
     this.rfJammerRig.group.visible = isJammer;
     if (isJammer) {
-      this.pilotStationGroup.visible = true;
-      this.pilotLinkLine.visible = true;
+      this.pilotStationGroup.visible = !isSilentAutonomous;
+      this.pilotLinkLine.visible = !isSilentAutonomous;
     } else if (!showRF) {
       this.pilotStationGroup.visible = false;
       this.pilotLinkLine.visible = false;
@@ -1518,8 +1542,11 @@ export class SceneManager {
 
     const isFusion = cfg.subsystem === 'sensor-fusion';
 
-    // Advance nominal orbit or hold exact map-placed UAV coordinates when not overridden by Soft-Kill Countermeasure
-    if (cfg.subsystem !== 'rf-jammer' || !this.jammerUavOverride) {
+    const isAutonomousSilent = cfg.rfSensor.uavFlightMode === 'autonomous_silent';
+    const isJammerOverride = cfg.subsystem === 'rf-jammer' && this.jammerUavOverride;
+
+    // Advance nominal orbit, autonomous 4-waypoint patrol, or hold exact map-placed UAV coordinates
+    if (!isJammerOverride) {
       const targetAltM =
         cfg.subsystem === 'rf-sensor'
           ? cfg.rfSensor.uavAltitudeM
@@ -1538,6 +1565,7 @@ export class SceneManager {
       if (cfg.customUavRelMeters) {
         desiredX = cfg.customUavRelMeters.x * UNITS_PER_METER;
         desiredZ = cfg.customUavRelMeters.z * UNITS_PER_METER;
+        this.autonomousPathLine.visible = false;
       } else {
         const targetOrbitM =
           cfg.subsystem === 'rf-sensor'
@@ -1554,8 +1582,36 @@ export class SceneManager {
         const angularSpd = Math.min(0.55, Math.max(0.14, 18 / Math.max(80, targetOrbitM)));
         this.uavOrbitAngleRad += dt * angularSpd;
 
-        desiredX = Math.sin(this.uavOrbitAngleRad) * targetRadiusU;
-        desiredZ = -Math.cos(this.uavOrbitAngleRad) * targetRadiusU;
+        if (isAutonomousSilent) {
+          // 4-waypoint pre-programmed INS/GNSS diamond patrol loop
+          const wp: [number, number][] = [
+            [0, -targetRadiusU],
+            [targetRadiusU, 0],
+            [0, targetRadiusU],
+            [-targetRadiusU, 0],
+          ];
+          const normT = ((this.uavOrbitAngleRad / (Math.PI * 2)) % 1 + 1) % 1;
+          const scaled = normT * 4;
+          const segIdx = Math.floor(scaled) % 4;
+          const nextIdx = (segIdx + 1) % 4;
+          const frac = scaled - Math.floor(scaled);
+          desiredX = wp[segIdx][0] + (wp[nextIdx][0] - wp[segIdx][0]) * frac;
+          desiredZ = wp[segIdx][1] + (wp[nextIdx][1] - wp[segIdx][1]) * frac;
+
+          this.autonomousPathLine.visible = true;
+          const pathAttr = this.autonomousPathLine.geometry.attributes.position as THREE.BufferAttribute;
+          pathAttr.setXYZ(0, wp[0][0], targetAltU, wp[0][1]);
+          pathAttr.setXYZ(1, wp[1][0], targetAltU, wp[1][1]);
+          pathAttr.setXYZ(2, wp[2][0], targetAltU, wp[2][1]);
+          pathAttr.setXYZ(3, wp[3][0], targetAltU, wp[3][1]);
+          pathAttr.setXYZ(4, wp[0][0], targetAltU, wp[0][1]);
+          pathAttr.needsUpdate = true;
+          this.autonomousPathLine.computeLineDistances();
+        } else {
+          this.autonomousPathLine.visible = false;
+          desiredX = Math.sin(this.uavOrbitAngleRad) * targetRadiusU;
+          desiredZ = -Math.cos(this.uavOrbitAngleRad) * targetRadiusU;
+        }
       }
 
       const desiredY = targetAltU + Math.sin(this.elapsedSec * 1.4) * 0.25;
@@ -1564,6 +1620,8 @@ export class SceneManager {
       this.uavPosU.x += (desiredX - this.uavPosU.x) * dampK;
       this.uavPosU.y += (desiredY - this.uavPosU.y) * dampK;
       this.uavPosU.z += (desiredZ - this.uavPosU.z) * dampK;
+    } else {
+      this.autonomousPathLine.visible = false;
     }
 
     // Live UAV coordinates in real meters
@@ -1755,8 +1813,13 @@ export class SceneManager {
       uavSpeedMs
     );
 
-    // Advance Protocol Takeover handshake progress when conditions hold
-    if (cfg.subsystem === 'rf-jammer' && cfg.rfJammer.countermeasureMode === 'takeover' && cfg.rfJammer.txEnabled) {
+    // Advance Protocol Takeover handshake progress when conditions hold (blocked if UAV is RF-silent autonomous)
+    if (
+      !isAutonomousSilent &&
+      cfg.subsystem === 'rf-jammer' &&
+      cfg.rfJammer.countermeasureMode === 'takeover' &&
+      cfg.rfJammer.txEnabled
+    ) {
       const jamRangeM = getRFJammerMetrics(cfg.rfJammer).effectiveRangeM;
       const distM = Math.hypot(uavPosMeters.x, uavPosMeters.y, uavPosMeters.z);
       const aimErr = Math.abs(((uavAzNowDeg - this.jammerCurrentAimAzDeg + 540) % 360) - 180);
@@ -1778,7 +1841,8 @@ export class SceneManager {
       this.jammerCurrentAimAzDeg,
       losCheck.isNLOS,
       sweepPhase,
-      this.takeoverProgressPct
+      this.takeoverProgressPct,
+      cfg.rfSensor.uavFlightMode
     );
 
     // 4. Execute Soft-Kill Countermeasure UAV Flight Behavior in Real Time!
@@ -1898,7 +1962,12 @@ export class SceneManager {
     // Update UAV beacon color & ground projection line
     let beaconHex = 0x38bdf8;
     if (cfg.subsystem === 'rf-sensor') {
-      beaconHex = rfTelem.status === 'DETECTED' ? 0x22d3ee : 0x64748b;
+      beaconHex =
+        rfTelem.status === 'DETECTED'
+          ? 0x22d3ee
+          : rfTelem.status === 'RF_SILENT'
+            ? 0xf59e0b
+            : 0x64748b;
     } else if (cfg.subsystem === 'aesa-radar') {
       beaconHex =
         aesaTelem.status === 'TRACKING'
@@ -2130,6 +2199,9 @@ export class SceneManager {
 
     // Subsystem 4: Pilot Link, Cyber Command Link, Spoofing Guide & Wave Rings
     if (cfg.subsystem === 'rf-jammer') {
+      this.pilotStationGroup.visible = !isAutonomousSilent;
+      this.pilotLinkLine.visible = !isAutonomousSilent;
+
       const pAttr = this.pilotLinkLine.geometry.attributes.position as THREE.BufferAttribute;
       pAttr.setXYZ(0, this.pilotStationGroup.position.x, 3.25, this.pilotStationGroup.position.z);
       pAttr.setXYZ(1, this.uavPosU.x, this.uavPosU.y, this.uavPosU.z);

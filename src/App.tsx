@@ -49,6 +49,7 @@ const INITIAL_RF_SENSOR: RFSensorParams = {
   remoteIdProtocol: 'dji_droneid',
   pilotAzimuthDeg: 215,
   pilotDistanceM: 560,
+  uavFlightMode: 'rc_active',
 };
 
 const INITIAL_AESA_RADAR: AESARadarParams = {
@@ -362,6 +363,13 @@ export default function App() {
           detail: `Góc ngẩng ${telemetry.rfSensor.uavElevationDeg.toFixed(0)}° vượt giới hạn ${telemetry.rfSensor.maxElevationDeg.toFixed(0)}°`,
         };
       }
+      if (st === 'RF_SILENT') {
+        return {
+          tone: 'rose',
+          title: 'NHƯỢC ĐIỂM RF: UAV BAY TỰ HÀNH (IM LẶNG VÔ TUYẾN)',
+          detail: `0 mW phát xạ · Cảm biến RF & Remote ID bị mù dù UAV ở cự ly ${Math.round(telemetry.rfSensor.uavDistanceM)} m — Cần Radar AESA hoặc EO/IR`,
+        };
+      }
       if (st === 'NLOS_WEAK') {
         return {
           tone: 'amber',
@@ -443,32 +451,33 @@ export default function App() {
 
     if (subsystem === 'sensor-fusion') {
       const f = telemetry.sensorFusion;
+      const silentTag = f.autonomousSilent ? ' · RF MÙ (Bay tự hành)' : '';
       if (f.phase === 'FUSED_CONFIRMED') {
         return {
           tone: 'cyan',
           title: `FUSION XÁC MINH (${f.activeSensorCount}/3 CẢM BIẾN) — ${f.aiClassification}`,
-          detail: `Tin cậy ${f.fusedConfidencePct.toFixed(1)}% · CEP ±${f.cepErrorM.toFixed(1)}m · Slew-to-Cue EO/IR ${f.effectiveZoom}x`,
+          detail: `Tin cậy ${f.fusedConfidencePct.toFixed(1)}% · CEP ±${f.cepErrorM.toFixed(1)}m · Slew-to-Cue EO/IR ${f.effectiveZoom}x${silentTag}`,
         };
       }
       if (f.phase === 'OPTICAL_LOCK') {
         return {
           tone: 'cyan',
           title: `SLEW-TO-CUE ĐÃ KHÓA QUANG HỌC — ${f.trackId}`,
-          detail: `Cự ly ${Math.round(f.uavDistanceM)}m · Cao ${Math.round(f.uavAltitudeM)}m · CEP ±${f.cepErrorM.toFixed(1)}m`,
+          detail: `Cự ly ${Math.round(f.uavDistanceM)}m · Cao ${Math.round(f.uavAltitudeM)}m · CEP ±${f.cepErrorM.toFixed(1)}m${silentTag}`,
         };
       }
       if (f.phase === 'SLEWING') {
         return {
           tone: 'amber',
           title: `SLEW-TO-CUE: ĐANG XOAY CAMERA EO/IR ĐẾN MỤC TIÊU`,
-          detail: `Nguồn chỉ thị: ${f.cueSource} · Lệch góc Δθ ${f.slewErrorDeg.toFixed(1)}°`,
+          detail: `Nguồn chỉ thị: ${f.cueSource} · Lệch góc Δθ ${f.slewErrorDeg.toFixed(1)}°${silentTag}`,
         };
       }
       if (f.phase === 'CUE_ACQUIRED') {
         return {
           tone: 'amber',
           title: `PHÁT HIỆN ĐƠN CẢM BIẾN — SẴN SÀNG SLEW-TO-CUE`,
-          detail: `Nguồn ${f.cueSource} · Bật Slew-to-Cue để tự động xoay Camera EO/IR xác minh`,
+          detail: `Nguồn ${f.cueSource} · Bật Slew-to-Cue để tự động xoay Camera EO/IR xác minh${silentTag}`,
         };
       }
       return null;
@@ -537,6 +546,22 @@ export default function App() {
         tone: 'purple',
         title: 'CHẾ ÁP GNSS — CHẾ ĐỘ ATTI',
         detail: `Mất định vị vệ tinh · UAV trôi dạt mất ổn định theo gió`,
+      };
+    }
+    if (
+      rfSensor.uavFlightMode === 'autonomous_silent' &&
+      rfJammer.txEnabled &&
+      fs === 'NORMAL' &&
+      (rfJammer.countermeasureMode === 'takeover' ||
+        (rfJammer.countermeasureMode === 'jamming' && !rfJammer.bandGNSS))
+    ) {
+      return {
+        tone: 'rose',
+        title: 'KHÔNG CÓ KÊNH RC ĐỂ CHẾ ÁP (UAV BAY TỰ HÀNH)',
+        detail:
+          rfJammer.countermeasureMode === 'takeover'
+            ? 'Cyber Takeover thất bại vì UAV cắt liên kết RC — Hãy chuyển sang GNSS Spoofing hoặc Gây nhiễu GNSS'
+            : 'Nhiễu RC 2.4/5.8 GHz vô hiệu — Bật băng tần GNSS (1.575 GHz) hoặc GNSS Spoofing để chế áp',
       };
     }
     if (rfJammer.txEnabled && telemetry.rfJammer.isNLOS) {
@@ -736,6 +761,7 @@ export default function App() {
         onChangeSensorFusion={handleChangeSensorFusion}
         telemetry={telemetry}
         onResetUAV={handleResetUAV}
+        onSwitchSubsystem={setSubsystem}
       />
 
       {/* Top-Left: Real-Time Canvas 2D Analysis HUD */}

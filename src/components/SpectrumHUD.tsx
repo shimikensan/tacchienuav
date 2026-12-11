@@ -36,6 +36,7 @@ interface SpectrumHUDProps {
 
 const RF_STATUS_LABEL: Record<string, { text: string; colorClass: string }> = {
   DETECTED: { text: 'ĐÃ PHÁT HIỆN UAV', colorClass: 'text-cyan-300' },
+  RF_SILENT: { text: 'MÙ RF – UAV BAY TỰ HÀNH', colorClass: 'text-rose-400' },
   CONE_OF_SILENCE: { text: 'VÙNG MÙ ĐỈNH ĐẦU', colorClass: 'text-rose-400' },
   OUT_OF_RANGE: { text: 'NGOÀI TẦM PHÁT HIỆN', colorClass: 'text-slate-400' },
   OUT_OF_SECTOR: { text: 'NGOÀI GÓC QUÉT', colorClass: 'text-amber-400' },
@@ -566,12 +567,15 @@ function renderRFSpectrum(
   ctx.fillStyle = '#fb7185';
   ctx.fillText(`Ngưỡng ${params.sensitivityDbm} dBm`, padL + 4, Math.max(padT + 10, threshY - 4));
 
+  const isAutonomousSilent =
+    params.uavFlightMode === 'autonomous_silent' || Boolean(telem?.rfSensor.autonomousSilent);
   const rxPower = telem ? telem.rfSensor.rxPowerDbm : -95;
-  const detected = telem?.rfSensor.status === 'DETECTED';
+  const detected = !isAutonomousSilent && telem?.rfSensor.status === 'DETECTED';
   const rid = telem?.rfSensor.remoteId;
-  const ridDecoded = rid?.status === 'DECODED';
-  const ridBandOk = rid && rid.status !== 'BAND_MISMATCH' && rid.status !== 'DISABLED';
-  const noiseFloorDb = -112;
+  const ridDecoded = !isAutonomousSilent && rid?.status === 'DECODED';
+  const ridBandOk =
+    !isAutonomousSilent && rid && rid.status !== 'BAND_MISMATCH' && rid.status !== 'DISABLED';
+  const noiseFloorDb = isAutonomousSilent ? -114.5 : -112;
 
   const videoCenterNorm = 0.56;
   const rcHopNorm = 0.22 + (0.58 * ((Math.floor(t * 5) * 37) % 100)) / 100;
@@ -589,31 +593,33 @@ function renderRFSpectrum(
     const u = i / bins;
     const x = padL + u * plotW;
 
-    const jitter = Math.sin(i * 1.9 + t * 18) * 1.8 + Math.cos(i * 4.3 - t * 27) * 1.4;
+    const jitter = Math.sin(i * 1.9 + t * 18) * 1.6 + Math.cos(i * 4.3 - t * 27) * 1.2;
     let db = noiseFloorDb + jitter;
 
-    const dVideo = Math.abs(u - videoCenterNorm);
-    if (dVideo < 0.14) {
-      const shape = Math.exp(-Math.pow(dVideo / 0.062, 4));
-      const videoDb = noiseFloorDb + Math.max(0, rxPower - noiseFloorDb) * shape;
-      db = Math.max(db, videoDb + Math.sin(i * 3.1 + t * 20) * 1.1);
-    }
+    if (!isAutonomousSilent) {
+      const dVideo = Math.abs(u - videoCenterNorm);
+      if (dVideo < 0.14) {
+        const shape = Math.exp(-Math.pow(dVideo / 0.062, 4));
+        const videoDb = noiseFloorDb + Math.max(0, rxPower - noiseFloorDb) * shape;
+        db = Math.max(db, videoDb + Math.sin(i * 3.1 + t * 20) * 1.1);
+      }
 
-    const dRc = Math.abs(u - rcHopNorm);
-    if (dRc < 0.045) {
-      const rcShape = Math.exp(-Math.pow(dRc / 0.015, 2));
-      const rcDb = noiseFloorDb + Math.max(0, rxPower + 2 - noiseFloorDb) * rcShape;
-      db = Math.max(db, rcDb);
-    }
+      const dRc = Math.abs(u - rcHopNorm);
+      if (dRc < 0.045) {
+        const rcShape = Math.exp(-Math.pow(dRc / 0.015, 2));
+        const rcDb = noiseFloorDb + Math.max(0, rxPower + 2 - noiseFloorDb) * rcShape;
+        db = Math.max(db, rcDb);
+      }
 
-    // Remote ID broadcast beacon spike (narrowband packet burst)
-    if (params.remoteIdEnabled && ridBandOk) {
-      const dRid = Math.abs(u - ridCenterNorm);
-      if (dRid < 0.036) {
-        const ridShape = Math.exp(-Math.pow(dRid / 0.012, 2));
-        const ridPeak = rxPower - 1.5;
-        const ridDb = noiseFloorDb + Math.max(0, ridPeak - noiseFloorDb) * ridShape * ridBurstPulse;
-        db = Math.max(db, ridDb);
+      // Remote ID broadcast beacon spike (narrowband packet burst)
+      if (params.remoteIdEnabled && ridBandOk) {
+        const dRid = Math.abs(u - ridCenterNorm);
+        if (dRid < 0.036) {
+          const ridShape = Math.exp(-Math.pow(dRid / 0.012, 2));
+          const ridPeak = rxPower - 1.5;
+          const ridDb = noiseFloorDb + Math.max(0, ridPeak - noiseFloorDb) * ridShape * ridBurstPulse;
+          db = Math.max(db, ridDb);
+        }
       }
     }
 
@@ -622,15 +628,39 @@ function renderRFSpectrum(
     else ctx.lineTo(x, y);
   }
 
-  ctx.strokeStyle = detected ? '#22d3ee' : '#64748b';
+  ctx.strokeStyle = detected ? '#22d3ee' : isAutonomousSilent ? '#f43f5e' : '#64748b';
   ctx.lineWidth = 1.6;
   ctx.stroke();
 
   ctx.lineTo(padL + plotW, padT + plotH);
   ctx.lineTo(padL, padT + plotH);
   ctx.closePath();
-  ctx.fillStyle = detected ? 'rgba(6, 182, 212, 0.18)' : 'rgba(100, 116, 139, 0.12)';
+  ctx.fillStyle = detected
+    ? 'rgba(6, 182, 212, 0.18)'
+    : isAutonomousSilent
+      ? 'rgba(244, 63, 94, 0.08)'
+      : 'rgba(100, 116, 139, 0.12)';
   ctx.fill();
+
+  if (isAutonomousSilent) {
+    const boxW = Math.min(258, plotW - 14);
+    const boxH = 38;
+    const boxX = padL + (plotW - boxW) * 0.5;
+    const boxY = padT + 18;
+    ctx.fillStyle = 'rgba(30, 6, 14, 0.88)';
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.strokeStyle = 'rgba(244, 63, 94, 0.72)';
+    ctx.lineWidth = 1.1;
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+    ctx.font = 'bold 9px "JetBrains Mono", monospace';
+    ctx.fillStyle = '#fda4af';
+    ctx.fillText('KHÔNG CÓ PHÁT XẠ RF (0 mW · IM LẶNG VÔ TUYẾN)', boxX + 8, boxY + 14);
+    ctx.font = '8.5px "JetBrains Mono", monospace';
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText('UAV bay tự hành INS/GNSS — RF & Remote ID bị mù', boxX + 8, boxY + 29);
+    return;
+  }
 
   // Highlight Remote ID Beacon Spike in Emerald when decoded
   if (params.remoteIdEnabled && ridDecoded) {
@@ -1783,20 +1813,34 @@ function renderSensorFusionScope(
 
   // 3 compact sensor status pills (canvas boxes)
   const boxW = Math.floor((rw - 8) / 3);
+  const rfLabel = ft?.autonomousSilent
+    ? 'RF: MÙ'
+    : ft?.contributingSensors.remoteId
+      ? 'RF+RID'
+      : 'RF DF';
   const sensors = [
-    { label: ft?.contributingSensors.remoteId ? 'RF+RID' : 'RF DF', on: rfOn, col: '#22d3ee' },
-    { label: 'AESA', on: radOn, col: '#34d399' },
-    { label: `EO/IR`, on: eoOn, col: '#fb923c' },
+    {
+      label: rfLabel,
+      on: rfOn,
+      blind: Boolean(ft?.autonomousSilent),
+      col: ft?.autonomousSilent ? '#f43f5e' : '#22d3ee',
+    },
+    { label: 'AESA', on: radOn, blind: false, col: '#34d399' },
+    { label: `EO/IR`, on: eoOn, blind: false, col: '#fb923c' },
   ];
   sensors.forEach((s, idx) => {
     const bx = rx + idx * (boxW + 4);
     const by = 24;
-    ctx.fillStyle = s.on ? 'rgba(15, 23, 42, 0.92)' : 'rgba(15, 23, 42, 0.55)';
+    ctx.fillStyle = s.on
+      ? 'rgba(15, 23, 42, 0.92)'
+      : s.blind
+        ? 'rgba(40, 10, 18, 0.72)'
+        : 'rgba(15, 23, 42, 0.55)';
     ctx.fillRect(bx, by, boxW, 20);
-    ctx.strokeStyle = s.on ? s.col : 'rgba(71, 85, 105, 0.5)';
+    ctx.strokeStyle = s.on || s.blind ? s.col : 'rgba(71, 85, 105, 0.5)';
     ctx.lineWidth = 1;
     ctx.strokeRect(bx, by, boxW, 20);
-    ctx.fillStyle = s.on ? s.col : '#64748b';
+    ctx.fillStyle = s.on || s.blind ? s.col : '#64748b';
     ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
     ctx.fillText(s.label, bx + 5, by + 13);
   });

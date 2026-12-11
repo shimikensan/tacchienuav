@@ -501,14 +501,21 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
         telemetry.uavRelMeters.z
       );
       uavMarkerRef.current.setLatLng(uavLL);
+      uavMarkerRef.current.setStyle({
+        fillColor: rfSensor.uavFlightMode === 'autonomous_silent' ? '#f59e0b' : '#ef4444',
+      });
     }
 
     if (pilotMarkerRef.current) {
+      const isAutonomousSilent = rfSensor.uavFlightMode === 'autonomous_silent';
       const showRidPilot =
+        !isAutonomousSilent &&
         (subsystem === 'rf-sensor' || (subsystem === 'sensor-fusion' && sensorFusion.enableRF)) &&
         telemetry?.rfSensor.remoteId.status === 'DECODED';
       const showPilot =
-        (subsystem === 'rf-jammer' || showRidPilot || placementTarget === 'pilot') &&
+        ((!isAutonomousSilent && subsystem === 'rf-jammer') ||
+          showRidPilot ||
+          placementTarget === 'pilot') &&
         Boolean(telemetry);
 
       if (showPilot && telemetry) {

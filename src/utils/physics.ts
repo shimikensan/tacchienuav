@@ -23,6 +23,7 @@ import type {
   TakeoverPhase,
   UAVAICandidate,
   UAVFailSafeState,
+  UAVFlightMode,
   UAVTargetType,
   WeatherCondition,
 } from '../types/cuas';
@@ -234,18 +235,23 @@ export function computeRFSensorPhysics(
 
   const nlosPenaltyDb = isNLOS ? 15 : 0;
 
+  const isAutonomousSilent = params.uavFlightMode === 'autonomous_silent';
   const pathLossDb = metrics.fspl1m + 10 * metrics.pathLossExp * Math.log10(slantDistM);
-  const rxPowerDbm =
-    metrics.uavEirpDbm +
-    metrics.totalGainDbi -
-    pathLossDb -
-    elevPenaltyDb -
-    azPenaltyDb -
-    nlosPenaltyDb;
+  const thermalFloorDbm = -114.5 + Math.sin(uavPosMeters.x * 0.13 + uavPosMeters.z * 0.09) * 0.4;
+  const rxPowerDbm = isAutonomousSilent
+    ? thermalFloorDbm
+    : metrics.uavEirpDbm +
+      metrics.totalGainDbi -
+      pathLossDb -
+      elevPenaltyDb -
+      azPenaltyDb -
+      nlosPenaltyDb;
   const snrMarginDb = rxPowerDbm - params.sensitivityDbm;
 
   let status: RFSensorTelemetry['status'] = 'DETECTED';
-  if (inConeOfSilence) {
+  if (isAutonomousSilent) {
+    status = 'RF_SILENT';
+  } else if (inConeOfSilence) {
     status = 'CONE_OF_SILENCE';
   } else if (!inSector) {
     status = 'OUT_OF_SECTOR';
@@ -261,7 +267,9 @@ export function computeRFSensorPhysics(
 
   let ridStatus: RemoteIdStatus = 'DISABLED';
   if (params.remoteIdEnabled) {
-    if (!bandCompatible) {
+    if (isAutonomousSilent) {
+      ridStatus = 'NO_SIGNAL';
+    } else if (!bandCompatible) {
       ridStatus = 'BAND_MISMATCH';
     } else if (status !== 'DETECTED') {
       ridStatus = 'NO_SIGNAL';
@@ -331,6 +339,7 @@ export function computeRFSensorPhysics(
     rxPowerDbm,
     snrMarginDb,
     isNLOS,
+    autonomousSilent: isAutonomousSilent,
     status,
     remoteId,
   };
@@ -792,8 +801,10 @@ export function computeRFJammerPhysics(
   aimAzimuthDeg: number,
   isNLOS: boolean,
   sweepPhase: number,
-  takeoverProgressPct: number
+  takeoverProgressPct: number,
+  uavFlightMode: UAVFlightMode = 'rc_active'
 ): RFJammerTelemetry {
+  const isAutonomousSilent = uavFlightMode === 'autonomous_silent';
   const metrics = getRFJammerMetrics(params);
 
   const jammerToUavDistanceM = Math.max(
@@ -828,7 +839,7 @@ export function computeRFJammerPhysics(
   const fsplPilotUav = 40.23 + 20 * Math.log10(pilotToUavDistanceM);
   const nlosPenaltyDb = isNLOS ? 18 : 0;
 
-  const pilotSignalAtUavDbm = metrics.pilotEirpDbm - fsplPilotUav;
+  const pilotSignalAtUavDbm = isAutonomousSilent ? -140 : metrics.pilotEirpDbm - fsplPilotUav;
   const jammerPowerAtUavDbm = params.txEnabled
     ? metrics.jammerPowerDbm +
       effectiveJammerGainDbi +
@@ -838,7 +849,8 @@ export function computeRFJammerPhysics(
       nlosPenaltyDb
     : -135;
 
-  const jsRatioDb = params.txEnabled ? jammerPowerAtUavDbm - pilotSignalAtUavDbm : -99;
+  const jsRatioDb =
+    params.txEnabled && !isAutonomousSilent ? jammerPowerAtUavDbm - pilotSignalAtUavDbm : -99;
 
   // Safe Zone coordinates in local meters
   const safeZoneRelMeters = azimuthToXZ(params.safeZoneAzimuthDeg, params.safeZoneDistanceM);
@@ -857,8 +869,9 @@ export function computeRFJammerPhysics(
     params.txEnabled &&
     spoofMarginDb >= SPOOF_THRESHOLD_DB;
 
-  // Protocol Takeover eligibility & phase
+  // Protocol Takeover eligibility & phase (impossible against RF-silent autonomous UAV with no RC link)
   const inTakeoverRange =
+    !isAutonomousSilent &&
     params.countermeasureMode === 'takeover' &&
     params.txEnabled &&
     isAimedAtUav &&
@@ -867,7 +880,7 @@ export function computeRFJammerPhysics(
 
   let takeoverPhase: TakeoverPhase = 'IDLE';
   if (params.countermeasureMode === 'takeover' && params.txEnabled) {
-    if (isNLOS || !isAimedAtUav || jammerToUavDistanceM > metrics.effectiveRangeM) {
+    if (isAutonomousSilent || isNLOS || !isAimedAtUav || jammerToUavDistanceM > metrics.effectiveRangeM) {
       takeoverPhase = 'BLOCKED';
     } else if (takeoverProgressPct >= 100) {
       takeoverPhase = 'HIJACKED';
@@ -882,14 +895,23 @@ export function computeRFJammerPhysics(
   let failSafeState: UAVFailSafeState = 'NORMAL';
 
   if (params.countermeasureMode === 'jamming') {
-    const hasRC = params.bandRC24 || params.bandRC58;
+    const hasRC = !isAutonomousSilent && (params.bandRC24 || params.bandRC58);
     const hasGNSS = params.bandGNSS;
-    isJammingEffective =
-      params.txEnabled && (hasRC || hasGNSS) && jsRatioDb >= JAMMING_JS_THRESHOLD_DB;
-    if (isJammingEffective) {
-      if (hasRC && hasGNSS) failSafeState = 'FORCED_LANDING';
-      else if (hasRC) failSafeState = 'RTH';
-      else if (hasGNSS) failSafeState = 'ATTI';
+    if (isAutonomousSilent) {
+      // Autonomous UAV ignores RC-band jamming; only GNSS L1/L2 denial degrades its waypoint navigation
+      isJammingEffective =
+        params.txEnabled && hasGNSS && !isNLOS && jammerToUavDistanceM <= metrics.effectiveRangeM;
+      if (isJammingEffective) {
+        failSafeState = 'ATTI';
+      }
+    } else {
+      isJammingEffective =
+        params.txEnabled && (hasRC || hasGNSS) && jsRatioDb >= JAMMING_JS_THRESHOLD_DB;
+      if (isJammingEffective) {
+        if (hasRC && hasGNSS) failSafeState = 'FORCED_LANDING';
+        else if (hasRC) failSafeState = 'RTH';
+        else if (hasGNSS) failSafeState = 'ATTI';
+      }
     }
   } else if (params.countermeasureMode === 'gnss_spoofing') {
     isJammingEffective = spoofLocked;
@@ -1182,6 +1204,7 @@ export function computeSensorFusionPhysics(
     aiConfidencePct,
     remoteIdUasId: cue.remoteIdActive ? rfTelem.remoteId.uasId : null,
     pilotGeolocated: cue.remoteIdActive,
+    autonomousSilent: rfTelem.autonomousSilent,
     activeMaxRangeM,
   };
 }

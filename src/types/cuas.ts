@@ -12,6 +12,7 @@ export interface StationCoords {
 export type RFAntennaType = 'omni' | 'sector';
 export type RFScanBand = '900' | '2400' | '5800';
 export type RFEnvironment = 'open' | 'suburban' | 'urban';
+export type UAVFlightMode = 'rc_active' | 'autonomous_silent';
 export type RemoteIdProtocol = 'dji_droneid' | 'wifi_nan' | 'ble5_lr';
 export type RemoteIdStatus =
   | 'DISABLED'
@@ -21,6 +22,7 @@ export type RemoteIdStatus =
   | 'NO_SIGNAL';
 
 export interface RFSensorParams {
+  uavFlightMode: UAVFlightMode;
   antennaType: RFAntennaType;
   sectorAzimuthDeg: number; // 0 - 360
   antennaGainDbi: number; // 0 - 18 dBi
@@ -38,6 +40,7 @@ export interface RFSensorParams {
 
 export type RFDetectionStatus =
   | 'DETECTED'
+  | 'RF_SILENT'
   | 'CONE_OF_SILENCE'
   | 'OUT_OF_RANGE'
   | 'OUT_OF_SECTOR'
@@ -79,6 +82,7 @@ export interface RFSensorTelemetry {
   rxPowerDbm: number;
   snrMarginDb: number;
   isNLOS: boolean;
+  autonomousSilent: boolean;
   status: RFDetectionStatus;
   remoteId: RemoteIdTelemetry;
 }
@@ -333,6 +337,7 @@ export interface SensorFusionTelemetry {
   aiConfidencePct: number;
   remoteIdUasId: string | null;
   pilotGeolocated: boolean;
+  autonomousSilent: boolean;
   activeMaxRangeM: number;
 }
 
