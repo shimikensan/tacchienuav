@@ -315,7 +315,17 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
             {rfSensor.remoteIdEnabled && telemetry && (
               <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/90 font-mono text-[10px] tabular-nums">
                 {telemetry.swarm.enabled ? (
-                  telemetry.swarm.remoteIdDecodedCount > 0 ? (
+                  telemetry.rfSensor.status === 'RF_SILENT' ||
+                  rfSensor.uavFlightMode === 'autonomous_silent' ? (
+                    <>
+                      <span className="text-slate-400 truncate">
+                        Remote ID Bầy đàn ({telemetry.rfSensor.remoteId.protocolLabel})
+                      </span>
+                      <span className="font-semibold text-rose-400 whitespace-nowrap shrink-0">
+                        MÙ RF – KHÔNG PHÁT REMOTE ID
+                      </span>
+                    </>
+                  ) : telemetry.swarm.remoteIdDecodedCount > 0 ? (
                     <>
                       <span className="text-emerald-300 font-semibold truncate">
                         RID BẦY ĐÀN: ĐÃ GIẢI MÃ {telemetry.swarm.remoteIdDecodedCount}/{telemetry.swarm.totalCount} UAV
@@ -331,14 +341,22 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
                         Remote ID Bầy đàn ({telemetry.rfSensor.remoteId.protocolLabel})
                       </span>
                       <span className="font-semibold text-amber-400 whitespace-nowrap shrink-0">
-                        {telemetry.rfSensor.status === 'RF_SILENT'
-                          ? 'MÙ RF (BAY TỰ HÀNH)'
-                          : telemetry.rfSensor.remoteId.status === 'BAND_MISMATCH'
-                            ? 'LỆCH BĂNG TẦN'
-                            : 'CHỜ GÓI TIN RID'}
+                        {telemetry.rfSensor.remoteId.status === 'BAND_MISMATCH'
+                          ? 'LỆCH BĂNG TẦN'
+                          : 'CHỜ GÓI TIN RID'}
                       </span>
                     </>
                   )
+                ) : telemetry.rfSensor.status === 'RF_SILENT' ||
+                  rfSensor.uavFlightMode === 'autonomous_silent' ? (
+                  <>
+                    <span className="text-slate-400 truncate">
+                      Remote ID ({telemetry.rfSensor.remoteId.protocolLabel})
+                    </span>
+                    <span className="font-semibold text-rose-400 whitespace-nowrap shrink-0">
+                      MÙ RF – KHÔNG PHÁT REMOTE ID
+                    </span>
+                  </>
                 ) : telemetry.rfSensor.remoteId.status === 'DECODED' ? (
                   <>
                     <span className="text-emerald-300 font-semibold truncate">

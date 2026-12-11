@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Building2,
   Camera,
+  FileText,
   Layers,
   MapPin,
   Radar,
@@ -29,8 +30,11 @@ import { SceneManager } from './simulators/SceneManager';
 import { LeafletMiniMap } from './components/LeafletMiniMap';
 import { SpectrumHUD } from './components/SpectrumHUD';
 import { ControlPanel } from './components/ControlPanel';
+import { TelemetryHistoryChart } from './components/TelemetryHistoryChart';
+import { ReportExportModal } from './components/ReportExportModal';
 import { CARDINAL_DIRECTION_META, latLngToMetersOffset, xzToAzimuthDeg } from './utils/physics';
 import { TacticalAudioEngine } from './utils/tacticalAudio';
+import { useTacticalRecorder } from './hooks/useTacticalRecorder';
 
 const HANOI_CENTER: StationCoords = {
   lat: 21.0369,
@@ -159,6 +163,15 @@ export default function App() {
   const [swarm, setSwarm] = useState<SwarmConfig>(INITIAL_SWARM);
 
   const [telemetry, setTelemetry] = useState<SimulationTelemetry | null>(null);
+  const [reportModalOpen, setReportModalOpen] = useState<boolean>(false);
+  const [chartPaused, setChartPaused] = useState<boolean>(false);
+
+  const {
+    sessionStartedAtMs,
+    events: tacticalEvents,
+    samples: telemetrySamples,
+    clearHistory: handleClearTacticalHistory,
+  } = useTacticalRecorder(telemetry, subsystem, rfJammer, chartPaused);
 
   // Initialize Web Audio API Tactical Sound Engine & unlock safely on first user gesture
   useEffect(() => {
@@ -765,7 +778,17 @@ export default function App() {
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-700/80 bg-slate-950/70 text-slate-300 hover:text-white hover:border-slate-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-            <span>Reset Camera</span>
+            <span className="hidden xl:inline">Reset Camera</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setReportModalOpen(true)}
+            title="Xem & xuất tóm tắt báo cáo tác chiến điện tử (PDF / CSV)"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold border border-sky-500/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0 text-sky-300" />
+            <span>Báo cáo ({tacticalEvents.length})</span>
           </button>
 
           <div className="hidden 2xl:flex items-center gap-1.5 pl-2 border-l border-slate-700/80 text-[11px] font-mono tabular-nums text-slate-300 whitespace-nowrap shrink-0">
@@ -854,6 +877,39 @@ export default function App() {
         sensorFusion={sensorFusion}
         swarm={swarm}
         telemetry={telemetry}
+      />
+
+      {/* Bottom-Center/Right: Real-Time Recharts SNR AESA & J/S History */}
+      <TelemetryHistoryChart
+        telemetry={telemetry}
+        rfJammer={rfJammer}
+        panelCollapsed={panelCollapsed}
+        samples={telemetrySamples}
+        paused={chartPaused}
+        onTogglePause={() => setChartPaused((v) => !v)}
+        onClearSamples={handleClearTacticalHistory}
+      />
+
+      {/* Tactical EW Summary Report Export Modal (PDF / CSV) */}
+      <ReportExportModal
+        open={reportModalOpen}
+        onClose={() => setReportModalOpen(false)}
+        context={{
+          sessionStartedAtMs,
+          coords,
+          subsystem,
+          uavType: eoIr.targetUavType,
+          urbanMode,
+          rfSensor,
+          aesaRadar,
+          eoIr,
+          rfJammer,
+          sensorFusion,
+          swarm,
+        }}
+        events={tacticalEvents}
+        samples={telemetrySamples}
+        onClearHistory={handleClearTacticalHistory}
       />
     </div>
   );

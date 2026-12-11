@@ -408,6 +408,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   {/* Live Decoded Remote ID Packet Card (Single UAV or Full Swarm Table) */}
                   {(() => {
                     const rid = telemetry?.rfSensor.remoteId;
+                    const isSilent =
+                      rfSensor.uavFlightMode === 'autonomous_silent' ||
+                      telemetry?.rfSensor.status === 'RF_SILENT';
                     const swarmActive = Boolean(telemetry?.swarm.enabled);
                     const swarmTargets = telemetry?.swarm.targets ?? [];
                     const swarmDecodedCount = telemetry?.swarm.remoteIdDecodedCount ?? 0;
@@ -415,33 +418,60 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
                     if (swarmActive && telemetry) {
                       return (
-                        <div className="rounded-md border border-emerald-500/35 bg-slate-950/85 p-2.5 space-y-2">
+                        <div
+                          className={`rounded-md border bg-slate-950/85 p-2.5 space-y-2 ${
+                            isSilent ? 'border-rose-500/45' : 'border-emerald-500/35'
+                          }`}
+                        >
                           <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums">
-                            <span className="font-bold text-emerald-300">
-                              BẦY ĐÀN RID: {swarmDecodedCount}/{telemetry.swarm.totalCount} GIẢI MÃ
+                            <span
+                              className={`font-bold ${
+                                isSilent ? 'text-rose-300' : 'text-emerald-300'
+                              }`}
+                            >
+                              {isSilent
+                                ? `MÙ RF (TỰ HÀNH): 0/${telemetry.swarm.totalCount} GIẢI MÃ`
+                                : `BẦY ĐÀN RID: ${swarmDecodedCount}/${telemetry.swarm.totalCount} GIẢI MÃ`}
                             </span>
-                            <span className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/40 shrink-0">
-                              RF {swarmRfCount}/{telemetry.swarm.totalCount}
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold border shrink-0 ${
+                                isSilent
+                                  ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                                  : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
+                              }`}
+                            >
+                              {isSilent
+                                ? '0 mW TX'
+                                : `RF ${swarmRfCount}/${telemetry.swarm.totalCount}`}
                             </span>
                           </div>
 
+                          {isSilent && (
+                            <p className="text-[10px] leading-relaxed text-rose-200/90">
+                              Bầy đàn bay tự hành tắt phát xạ RF &amp; Remote ID nên không thể phát hiện hay giải mã bất kỳ UAV/Pilot nào.
+                            </p>
+                          )}
+
                           <div className="max-h-44 overflow-y-auto hud-scroll space-y-1 pr-0.5">
                             {swarmTargets.map((tgt) => {
-                              const ok = tgt.remoteIdStatus === 'DECODED';
+                              const ok = !isSilent && tgt.remoteIdStatus === 'DECODED';
+                              const silentRow = isSilent || tgt.rfStatus === 'RF_SILENT';
                               const badgeCls = ok
                                 ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
-                                : tgt.remoteIdStatus === 'BAND_MISMATCH' ||
-                                    tgt.remoteIdStatus === 'WEAK_SIGNAL'
-                                  ? 'border-amber-500/40 bg-amber-950/25 text-amber-200'
-                                  : 'border-slate-800 bg-slate-900/70 text-slate-500';
+                                : silentRow
+                                  ? 'border-rose-500/35 bg-rose-950/25 text-rose-200'
+                                  : tgt.remoteIdStatus === 'BAND_MISMATCH' ||
+                                      tgt.remoteIdStatus === 'WEAK_SIGNAL'
+                                    ? 'border-amber-500/40 bg-amber-950/25 text-amber-200'
+                                    : 'border-slate-800 bg-slate-900/70 text-slate-500';
                               const statusLabel = ok
                                 ? `CRC ${tgt.remoteIdCrcValidPct.toFixed(0)}%`
-                                : tgt.remoteIdStatus === 'BAND_MISMATCH'
-                                  ? 'LỆCH BAND'
-                                  : tgt.remoteIdStatus === 'WEAK_SIGNAL'
-                                    ? 'SNR YẾU'
-                                    : tgt.rfStatus === 'RF_SILENT'
-                                      ? 'MÙ RF'
+                                : silentRow
+                                  ? 'MÙ RF (0 mW)'
+                                  : tgt.remoteIdStatus === 'BAND_MISMATCH'
+                                    ? 'LỆCH BAND'
+                                    : tgt.remoteIdStatus === 'WEAK_SIGNAL'
+                                      ? 'SNR YẾU'
                                       : 'MẤT KHÓA';
 
                               return (
@@ -464,6 +494,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                                         PLT {Math.round(tgt.remoteIdPilotDistanceM)}m ({Math.round(tgt.remoteIdPilotAzimuthDeg)}°)
                                       </span>
                                     </div>
+                                  ) : silentRow ? (
+                                    <div className="text-[9px] text-rose-300/80">
+                                      Không phát sóng Remote ID · Không giải mã được UAV &amp; Pilot
+                                    </div>
                                   ) : (
                                     <div className="text-[9px] text-slate-400">
                                       Cự ly {Math.round(tgt.distanceM)}m · {Math.round(tgt.azimuthDeg)}° · Rx {tgt.rfRxPowerDbm.toFixed(0)} dBm
@@ -477,29 +511,37 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       );
                     }
 
-                    const decoded = rid?.status === 'DECODED';
+                    const decoded = !isSilent && rid?.status === 'DECODED';
                     return (
-                      <div className="rounded-md border border-slate-800 bg-slate-950/85 p-2.5 space-y-2">
+                      <div
+                        className={`rounded-md border bg-slate-950/85 p-2.5 space-y-2 ${
+                          isSilent ? 'border-rose-500/45' : 'border-slate-800'
+                        }`}
+                      >
                         <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums">
                           <span className="font-bold text-slate-200 truncate">
-                            {decoded ? rid.uasId : '---'}
+                            {decoded && rid ? rid.uasId : '---'}
                           </span>
                           <span
                             className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold shrink-0 ${
                               decoded
                                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                : rid?.status === 'BAND_MISMATCH' || rid?.status === 'WEAK_SIGNAL'
-                                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                                  : 'bg-slate-800 text-slate-400 border border-slate-700'
+                                : isSilent
+                                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/45'
+                                  : rid?.status === 'BAND_MISMATCH' || rid?.status === 'WEAK_SIGNAL'
+                                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                    : 'bg-slate-800 text-slate-400 border border-slate-700'
                             }`}
                           >
-                            {decoded
+                            {decoded && rid
                               ? `CRC ${rid.crcValidPct.toFixed(1)}% · ${rid.packetRateHz.toFixed(0)} Hz`
-                              : rid?.status === 'BAND_MISMATCH'
-                                ? 'LỆCH BĂNG TẦN'
-                                : rid?.status === 'WEAK_SIGNAL'
-                                  ? 'SNR YẾU'
-                                  : 'CHƯA KHÓA'}
+                              : isSilent
+                                ? 'MÙ RF (TỰ HÀNH)'
+                                : rid?.status === 'BAND_MISMATCH'
+                                  ? 'LỆCH BĂNG TẦN'
+                                  : rid?.status === 'WEAK_SIGNAL'
+                                    ? 'SNR YẾU'
+                                    : 'CHƯA KHÓA'}
                           </span>
                         </div>
 
@@ -548,14 +590,20 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                             </div>
                           </div>
                         ) : (
-                          <p className="text-[10px] leading-relaxed text-slate-400">
-                            {rid?.status === 'BAND_MISMATCH'
-                              ? `Giao thức ${rid.protocolLabel} phát trên băng 2.4 GHz${
-                                  rfSensor.remoteIdProtocol !== 'ble5_lr' ? ' / 5.8 GHz' : ''
-                                }. Hãy chuyển băng tần quét để giải mã.`
-                              : rid?.status === 'WEAK_SIGNAL'
-                                ? `Cần biên SNR ≥ +${rid.requiredSnrDb.toFixed(1)} dB để giải điều chế gói Remote ID (tăng độ lợi Gr hoặc giảm cự ly).`
-                                : 'Chưa thu được tín hiệu mang của UAV để giải mã vị trí UAV và Pilot.'}
+                          <p
+                            className={`text-[10px] leading-relaxed ${
+                              isSilent ? 'text-rose-200/90' : 'text-slate-400'
+                            }`}
+                          >
+                            {isSilent
+                              ? 'UAV đang bay tự hành (tắt phát xạ RF & Remote ID 0 mW) — Không phát hiện được gói tin Remote ID để định vị UAV và Pilot.'
+                              : rid?.status === 'BAND_MISMATCH'
+                                ? `Giao thức ${rid.protocolLabel} phát trên băng 2.4 GHz${
+                                    rfSensor.remoteIdProtocol !== 'ble5_lr' ? ' / 5.8 GHz' : ''
+                                  }. Hãy chuyển băng tần quét để giải mã.`
+                                : rid?.status === 'WEAK_SIGNAL'
+                                  ? `Cần biên SNR ≥ +${rid.requiredSnrDb.toFixed(1)} dB để giải điều chế gói Remote ID (tăng độ lợi Gr hoặc giảm cự ly).`
+                                  : 'Chưa thu được tín hiệu mang của UAV để giải mã vị trí UAV và Pilot.'}
                           </p>
                         )}
                       </div>
@@ -563,7 +611,18 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   })()}
 
                   {/* Simulated Pilot Hiding Position Controls */}
-                  <div className="space-y-2.5 pt-1">
+                  <div
+                    className={`space-y-2.5 pt-1 transition-opacity ${
+                      rfSensor.uavFlightMode === 'autonomous_silent'
+                        ? 'opacity-45 pointer-events-none'
+                        : ''
+                    }`}
+                  >
+                    {rfSensor.uavFlightMode === 'autonomous_silent' && (
+                      <div className="text-[10px] font-mono text-rose-300/90">
+                        Chế độ tự hành: Không có liên kết Pilot &amp; Remote ID
+                      </div>
+                    )}
                     <SliderField
                       label="Phương vị vị trí Pilot"
                       valueText={`${rfSensor.pilotAzimuthDeg}°`}
@@ -2386,10 +2445,14 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     className={`py-1 rounded border ${
                       telemetry.sensorFusion.contributingSensors.rf
                         ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
-                        : 'border-slate-800 bg-slate-900/60 text-slate-500'
+                        : telemetry.sensorFusion.autonomousSilent
+                          ? 'border-rose-500/40 bg-rose-950/30 text-rose-300'
+                          : 'border-slate-800 bg-slate-900/60 text-slate-500'
                     }`}
                   >
-                    RF {telemetry.sensorFusion.contributingSensors.remoteId ? '+RID' : 'DF'}
+                    {telemetry.sensorFusion.autonomousSilent
+                      ? 'RF / RID MÙ'
+                      : `RF ${telemetry.sensorFusion.contributingSensors.remoteId ? '+RID' : 'DF'}`}
                   </div>
                   <div
                     className={`py-1 rounded border ${
