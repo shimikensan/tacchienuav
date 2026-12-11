@@ -8,6 +8,63 @@ export interface StationCoords {
   lng: number;
 }
 
+/* ---------- Swarm Attack Scenario (Multi-Target AESA & Jammer Allocation) ---------- */
+export type SwarmFormation = 'converging_wave' | 'pincer_flank' | 'saturated_corridor';
+export type SwarmJammerPolicy = 'priority_threat' | 'time_share_slew';
+
+export interface SwarmConfig {
+  enabled: boolean;
+  count: number; // 4 - 12 simultaneous UAVs
+  formation: SwarmFormation;
+  radarMaxChannels: number; // 2 - 12 simultaneous AESA tracking beams
+  jammerSwarmPolicy: SwarmJammerPolicy;
+}
+
+export interface SwarmTargetTelemetry {
+  id: string; // SWM-01 .. SWM-12
+  relMeters: { x: number; y: number; z: number };
+  distanceM: number;
+  azimuthDeg: number;
+  elevationDeg: number;
+  snrDb: number;
+  isNLOS: boolean;
+  radarStatus: RadarTrackStatus;
+  radarChannelSlot: number | null;
+  radarChannelState: 'LOCKED' | 'SATURATED_QUEUE' | 'UNDETECTED';
+  rfStatus: RFDetectionStatus;
+  rfRxPowerDbm: number;
+  rfSnrMarginDb: number;
+  remoteIdStatus: RemoteIdStatus;
+  remoteIdUasId: string;
+  remoteIdUavLat: number;
+  remoteIdUavLng: number;
+  remoteIdPilotRelMeters: { x: number; z: number };
+  remoteIdPilotLat: number;
+  remoteIdPilotLng: number;
+  remoteIdPilotDistanceM: number;
+  remoteIdPilotAzimuthDeg: number;
+  remoteIdCrcValidPct: number;
+  jammerEffective: boolean;
+  failSafeState: UAVFailSafeState;
+  threatScore: number;
+}
+
+export interface SwarmSummaryTelemetry {
+  enabled: boolean;
+  totalCount: number;
+  detectedCount: number;
+  lockedCount: number;
+  queuedOverflowCount: number;
+  radarMaxChannels: number;
+  channelUtilizationPct: number;
+  rfDetectedCount: number;
+  remoteIdDecodedCount: number;
+  suppressedCount: number;
+  unsuppressedThreatCount: number;
+  activeJamTargetId: string | null;
+  targets: SwarmTargetTelemetry[];
+}
+
 /* ---------- Subsystem 1: RF Sensor (+ Remote ID Decoding) ---------- */
 export type RFAntennaType = 'omni' | 'sector';
 export type RFScanBand = '900' | '2400' | '5800';
@@ -352,4 +409,5 @@ export interface SimulationTelemetry {
   eoIr: EOIRCameraTelemetry;
   rfJammer: RFJammerTelemetry;
   sensorFusion: SensorFusionTelemetry;
+  swarm: SwarmSummaryTelemetry;
 }

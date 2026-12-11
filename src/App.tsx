@@ -23,6 +23,7 @@ import type {
   SimulationTelemetry,
   StationCoords,
   SubsystemId,
+  SwarmConfig,
 } from './types/cuas';
 import { SceneManager } from './simulators/SceneManager';
 import { LeafletMiniMap } from './components/LeafletMiniMap';
@@ -118,6 +119,14 @@ const INITIAL_SENSOR_FUSION: SensorFusionParams = {
   uavAltitudeM: 120,
 };
 
+const INITIAL_SWARM: SwarmConfig = {
+  enabled: false,
+  count: 8,
+  formation: 'converging_wave',
+  radarMaxChannels: 4,
+  jammerSwarmPolicy: 'time_share_slew',
+};
+
 const SUBSYSTEM_TABS: { id: SubsystemId; label: string }[] = [
   { id: 'rf-sensor', label: 'Cảm biến RF' },
   { id: 'aesa-radar', label: 'Radar AESA' },
@@ -147,6 +156,7 @@ export default function App() {
   const [eoIr, setEOIR] = useState<EOIRCameraParams>(INITIAL_EO_IR);
   const [rfJammer, setRFJammer] = useState<RFJammerParams>(INITIAL_RF_JAMMER);
   const [sensorFusion, setSensorFusion] = useState<SensorFusionParams>(INITIAL_SENSOR_FUSION);
+  const [swarm, setSwarm] = useState<SwarmConfig>(INITIAL_SWARM);
 
   const [telemetry, setTelemetry] = useState<SimulationTelemetry | null>(null);
 
@@ -216,6 +226,7 @@ export default function App() {
         eoIr,
         rfJammer,
         sensorFusion,
+        swarm,
       },
       (snapshot) => {
         setTelemetry(snapshot);
@@ -244,6 +255,7 @@ export default function App() {
       eoIr,
       rfJammer,
       sensorFusion,
+      swarm,
     });
   }, [
     subsystem,
@@ -256,6 +268,7 @@ export default function App() {
     eoIr,
     rfJammer,
     sensorFusion,
+    swarm,
   ]);
 
   const handleChangeRFSensor = useCallback((patch: Partial<RFSensorParams>) => {
@@ -288,6 +301,10 @@ export default function App() {
       setCustomUavRelMeters(null);
     }
     setSensorFusion((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleChangeSwarm = useCallback((patch: Partial<SwarmConfig>) => {
+    setSwarm((prev) => ({ ...prev, ...patch }));
   }, []);
 
   const handlePlaceUAVOnMap = useCallback(
@@ -340,6 +357,29 @@ export default function App() {
   const alertInfo = (() => {
     if (!telemetry) return null;
     if (subsystem === 'rf-sensor') {
+      if (telemetry.swarm.enabled) {
+        if (telemetry.rfSensor.status === 'RF_SILENT') {
+          return {
+            tone: 'rose',
+            title: `NHƯỢC ĐIỂM RF — BẦY ĐÀN ${telemetry.swarm.totalCount} UAV BAY TỰ HÀNH`,
+            detail: `0 mW phát xạ · Cảm biến RF & Remote ID bị mù hoàn toàn với cả ${telemetry.swarm.totalCount} mục tiêu`,
+          };
+        }
+        if (rfSensor.remoteIdEnabled && telemetry.swarm.remoteIdDecodedCount > 0) {
+          return {
+            tone: 'cyan',
+            title: `REMOTE ID BẦY ĐÀN — ĐÃ GIẢI MÃ ${telemetry.swarm.remoteIdDecodedCount}/${telemetry.swarm.totalCount} UAV`,
+            detail: `Phát hiện RF ${telemetry.swarm.rfDetectedCount}/${telemetry.swarm.totalCount} UAV · Định vị đồng thời các UAV & Pilot`,
+          };
+        }
+        if (telemetry.swarm.rfDetectedCount > 0) {
+          return {
+            tone: 'cyan',
+            title: `PHÁT HIỆN RF BẦY ĐÀN (${telemetry.swarm.rfDetectedCount}/${telemetry.swarm.totalCount} UAV)`,
+            detail: `Đang thu tín hiệu vô tuyến bầy đàn · Bật Remote ID đúng băng tần để giải mã từng chiếc`,
+          };
+        }
+      }
       const st = telemetry.rfSensor.status;
       if (st === 'DETECTED') {
         const rid = telemetry.rfSensor.remoteId;
@@ -381,6 +421,22 @@ export default function App() {
     }
 
     if (subsystem === 'aesa-radar') {
+      if (telemetry.swarm.enabled) {
+        if (telemetry.swarm.queuedOverflowCount > 0) {
+          return {
+            tone: 'amber',
+            title: `QUÁ TẢI KÊNH RADAR AESA — BẦY ĐÀN ${telemetry.swarm.totalCount} UAV`,
+            detail: `Đang khóa ${telemetry.swarm.lockedCount}/${telemetry.swarm.radarMaxChannels} kênh · ${telemetry.swarm.queuedOverflowCount} mục tiêu chờ hàng đợi (Ưu tiên cự ly gần)`,
+          };
+        }
+        if (telemetry.swarm.lockedCount > 0) {
+          return {
+            tone: 'rose',
+            title: `RADAR AESA BÁM BẦY ĐÀN ${telemetry.swarm.lockedCount}/${telemetry.swarm.totalCount} MỤC TIÊU`,
+            detail: `Hiệu suất kênh ${telemetry.swarm.lockedCount}/${telemetry.swarm.radarMaxChannels} (${Math.round(telemetry.swarm.channelUtilizationPct)}%) · Lead ${Math.round(telemetry.aesaRadar.uavDistanceM)} m`,
+          };
+        }
+      }
       const st = telemetry.aesaRadar.status;
       if (st === 'TRACKING') {
         return {
@@ -484,6 +540,14 @@ export default function App() {
     }
 
     // Electronic Suppression (Jamming / GNSS Spoofing / Cyber Takeover)
+    if (telemetry.swarm.enabled && rfJammer.txEnabled) {
+      return {
+        tone: telemetry.swarm.unsuppressedThreatCount > 0 ? 'amber' : 'cyan',
+        title: `CHẾ ÁP BẦY ĐÀN: ${telemetry.swarm.suppressedCount}/${telemetry.swarm.totalCount} UAV VÔ HIỆU`,
+        detail: `Còn ${telemetry.swarm.unsuppressedThreatCount} UAV xâm nhập · Đang bám ${telemetry.swarm.activeJamTargetId ?? '---'}`,
+      };
+    }
+
     const fs = telemetry.rfJammer.failSafeState;
     if (fs === 'TAKEOVER_CONTROL') {
       const cmdLabel =
@@ -670,6 +734,20 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setSwarm((prev) => ({ ...prev, enabled: !prev.enabled }))}
+            title="Kích hoạt kịch bản tấn công bầy đàn nhiều UAV đồng thời"
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              swarm.enabled
+                ? 'bg-rose-500/20 border-rose-500/60 text-rose-200'
+                : 'bg-slate-950/70 border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+            <span>{swarm.enabled ? `Bầy đàn (${swarm.count})` : 'Bầy đàn UAV'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setUrbanMode((v) => !v)}
             className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               urbanMode
@@ -759,6 +837,8 @@ export default function App() {
         onChangeRFJammer={handleChangeRFJammer}
         sensorFusion={sensorFusion}
         onChangeSensorFusion={handleChangeSensorFusion}
+        swarm={swarm}
+        onChangeSwarm={handleChangeSwarm}
         telemetry={telemetry}
         onResetUAV={handleResetUAV}
         onSwitchSubsystem={setSubsystem}
@@ -772,6 +852,7 @@ export default function App() {
         eoIr={eoIr}
         rfJammer={rfJammer}
         sensorFusion={sensorFusion}
+        swarm={swarm}
         telemetry={telemetry}
       />
     </div>

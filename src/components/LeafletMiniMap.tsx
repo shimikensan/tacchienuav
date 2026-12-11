@@ -107,6 +107,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
   const remoteIdLineRef = useRef<L.Polyline | null>(null);
   const spoofPushPolyRef = useRef<L.Polyline | null>(null);
   const safeZoneMarkerRef = useRef<L.CircleMarker | null>(null);
+  const swarmMarkersRef = useRef<L.CircleMarker[]>([]);
 
   const DEFAULT_WIDTH = 356;
   const DEFAULT_MAP_HEIGHT = 188;
@@ -320,6 +321,16 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
     });
     safeZoneMarkerRef.current = safeZoneMarker;
 
+    swarmMarkersRef.current = Array.from({ length: 11 }, () =>
+      L.circleMarker([coords.lat, coords.lng], {
+        radius: 3.8,
+        color: '#fef2f2',
+        weight: 1.2,
+        fillColor: '#ef4444',
+        fillOpacity: 0.95,
+      })
+    );
+
     map.on('click', (ev: L.LeafletMouseEvent) => {
       const clickedCoords: StationCoords = {
         lat: Number(ev.latlng.lat.toFixed(5)),
@@ -338,6 +349,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
     mapRef.current = map;
 
     return () => {
+      swarmMarkersRef.current = [];
       map.remove();
       mapRef.current = null;
       tileLayerRef.current = null;
@@ -501,17 +513,111 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
         telemetry.uavRelMeters.z
       );
       uavMarkerRef.current.setLatLng(uavLL);
+      const leadFs = telemetry.rfJammer.failSafeState;
+      let leadFill = '#ef4444';
+      let leadStroke = '#fef2f2';
+
+      if (subsystem === 'rf-jammer') {
+        if (leadFs === 'TAKEOVER_CONTROL') {
+          leadFill = '#22d3ee';
+          leadStroke = '#ecfeff';
+        } else if (leadFs === 'SPOOFED_REDIRECT' || leadFs === 'SPOOFED_PUSHBACK') {
+          leadFill = '#c084fc';
+          leadStroke = '#faf5ff';
+        } else if (leadFs === 'FORCED_LANDING') {
+          leadFill = '#10b981';
+          leadStroke = '#ecfdf5';
+        } else if (leadFs === 'RTH' || leadFs === 'ATTI') {
+          leadStroke = '#fbbf24';
+        }
+      } else if (subsystem === 'rf-sensor') {
+        if (telemetry.rfSensor.status === 'RF_SILENT') {
+          leadStroke = '#fbbf24';
+        } else if (telemetry.rfSensor.status === 'OUT_OF_RANGE') {
+          leadStroke = '#cbd5e1';
+        }
+      } else if (subsystem === 'aesa-radar') {
+        if (telemetry.aesaRadar.status === 'NLOS_BLOCKED') {
+          leadStroke = '#fbbf24';
+        } else if (telemetry.aesaRadar.status === 'OUT_OF_RANGE') {
+          leadStroke = '#cbd5e1';
+        }
+      }
+
       uavMarkerRef.current.setStyle({
-        fillColor: rfSensor.uavFlightMode === 'autonomous_silent' ? '#f59e0b' : '#ef4444',
+        fillColor: leadFill,
+        color: leadStroke,
+      });
+    }
+
+    if (swarmMarkersRef.current.length > 0) {
+      const swarmFollowers =
+        telemetry?.swarm.enabled && telemetry.swarm.targets.length > 1
+          ? telemetry.swarm.targets.slice(1)
+          : [];
+      swarmMarkersRef.current.forEach((marker, idx) => {
+        const tgt = swarmFollowers[idx];
+        if (!tgt) {
+          if (map.hasLayer(marker)) {
+            map.removeLayer(marker);
+          }
+          return;
+        }
+        const ll = metersOffsetToLatLng(
+          coords.lat,
+          coords.lng,
+          tgt.relMeters.x,
+          tgt.relMeters.z
+        );
+        marker.setLatLng(ll);
+        let fillColor = '#ef4444';
+        let strokeColor = '#fef2f2';
+
+        if (subsystem === 'rf-jammer') {
+          if (tgt.failSafeState === 'TAKEOVER_CONTROL') {
+            fillColor = '#22d3ee';
+            strokeColor = '#ecfeff';
+          } else if (
+            tgt.failSafeState === 'SPOOFED_REDIRECT' ||
+            tgt.failSafeState === 'SPOOFED_PUSHBACK'
+          ) {
+            fillColor = '#c084fc';
+            strokeColor = '#faf5ff';
+          } else if (tgt.failSafeState === 'FORCED_LANDING') {
+            fillColor = '#10b981';
+            strokeColor = '#ecfdf5';
+          } else if (tgt.failSafeState === 'RTH' || tgt.failSafeState === 'ATTI') {
+            strokeColor = '#fbbf24';
+          }
+        } else if (subsystem === 'aesa-radar') {
+          if (tgt.radarChannelState === 'SATURATED_QUEUE') {
+            strokeColor = '#fbbf24';
+          } else if (tgt.radarChannelState !== 'LOCKED') {
+            strokeColor = '#cbd5e1';
+          }
+        } else if (subsystem === 'rf-sensor') {
+          if (tgt.rfStatus === 'RF_SILENT') {
+            strokeColor = '#fbbf24';
+          } else if (tgt.rfStatus === 'OUT_OF_RANGE') {
+            strokeColor = '#cbd5e1';
+          }
+        }
+        marker.setStyle({ fillColor, color: strokeColor });
+        if (!map.hasLayer(marker)) {
+          marker.addTo(map);
+        }
       });
     }
 
     if (pilotMarkerRef.current) {
       const isAutonomousSilent = rfSensor.uavFlightMode === 'autonomous_silent';
+      const anyRidDecoded = telemetry?.swarm.enabled
+        ? telemetry.swarm.remoteIdDecodedCount > 0
+        : telemetry?.rfSensor.remoteId.status === 'DECODED';
       const showRidPilot =
         !isAutonomousSilent &&
         (subsystem === 'rf-sensor' || (subsystem === 'sensor-fusion' && sensorFusion.enableRF)) &&
-        telemetry?.rfSensor.remoteId.status === 'DECODED';
+        Boolean(anyRidDecoded);
       const showPilot =
         ((!isAutonomousSilent && subsystem === 'rf-jammer') ||
           showRidPilot ||
@@ -775,16 +881,19 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
                   : 'Nhấp bản đồ để di dời trạm'}
             </span>
           </div>
-          {((subsystem === 'rf-sensor' && telemetry?.rfSensor.remoteId.status === 'DECODED') ||
+          {((subsystem === 'rf-sensor' &&
+            (telemetry?.swarm.enabled
+              ? telemetry.swarm.remoteIdDecodedCount > 0
+              : telemetry?.rfSensor.remoteId.status === 'DECODED')) ||
             placementTarget === 'pilot' ||
             subsystem === 'rf-jammer') && (
-            <div className="pointer-events-none absolute bottom-2 left-2 z-[400] rounded bg-slate-950/85 border border-emerald-500/45 px-2 py-0.5 text-[9.5px] font-mono text-emerald-300 flex items-center gap-2">
-              <span className="flex items-center gap-1">
-                <span className="inline-block w-2 h-2 rounded-full bg-rose-500" />
+            <div className="pointer-events-none absolute bottom-2 left-2 z-[400] rounded bg-slate-950/85 border border-slate-700/80 px-2 py-0.5 text-[9.5px] font-mono flex items-center gap-2.5">
+              <span className="flex items-center gap-1 text-rose-300">
+                <span className="inline-block w-2 h-2 rounded-full bg-[#ef4444] ring-1 ring-white/80" />
                 UAV
               </span>
-              <span className="flex items-center gap-1">
-                <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" />
+              <span className="flex items-center gap-1 text-emerald-300">
+                <span className="inline-block w-2 h-2 rounded-full bg-[#10b981] ring-1 ring-white/80" />
                 PILOT
               </span>
             </div>

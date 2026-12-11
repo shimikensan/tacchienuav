@@ -20,6 +20,10 @@ import type {
   SensorFusionTelemetry,
   SlewToCuePhase,
   StationCoords,
+  SwarmConfig,
+  SwarmFormation,
+  SwarmSummaryTelemetry,
+  SwarmTargetTelemetry,
   TakeoverPhase,
   UAVAICandidate,
   UAVFailSafeState,
@@ -207,7 +211,8 @@ export function computeRFSensorPhysics(
   stationCoords: StationCoords = { lat: 21.0369, lng: 105.8347 },
   uavSpeedMs = 12,
   uavHeadingDeg = 90,
-  uavType: UAVTargetType = 'dji_matrice'
+  uavType: UAVTargetType = 'dji_matrice',
+  uavIndex = 0
 ): RFSensorTelemetry {
   const metrics = getRFSensorDomeMetrics(params);
   const horizDistM = Math.hypot(uavPosMeters.x, uavPosMeters.z);
@@ -302,6 +307,14 @@ export function computeRFSensorPhysics(
       : 0;
 
   const uavModel = UAV_TARGET_SPECS[uavType]?.label ?? 'DJI Matrice RTK';
+  const uasId =
+    uavIndex <= 0
+      ? ridSpec.uasId
+      : params.remoteIdProtocol === 'dji_droneid'
+        ? `1581F5FKD234A00${String(81 + uavIndex).padStart(2, '0')}`
+        : params.remoteIdProtocol === 'wifi_nan'
+          ? `1789A-ASTM-4F${(0x92b + uavIndex).toString(16).toUpperCase()}`
+          : `BLE5-RID-${(0x8c31 + uavIndex).toString(16).toUpperCase()}E`;
 
   const remoteId: RemoteIdTelemetry = {
     enabled: params.remoteIdEnabled,
@@ -309,7 +322,7 @@ export function computeRFSensorPhysics(
     protocolLabel: ridSpec.label,
     channelLabel: ridSpec.channelForBand(params.scanBandMHz),
     status: ridStatus,
-    uasId: ridSpec.uasId,
+    uasId,
     uavModel,
     uavLat,
     uavLng,
@@ -1206,5 +1219,236 @@ export function computeSensorFusionPhysics(
     pilotGeolocated: cue.remoteIdActive,
     autonomousSilent: rfTelem.autonomousSilent,
     activeMaxRangeM,
+  };
+}
+
+/* ============================================================================
+ * SUBSYSTEM 6: UAV SWARM FORMATION & AESA / JAMMER CHANNEL ALLOCATION ENGINE
+ * ============================================================================ */
+
+export function getSwarmDroneTargetPosU(
+  index: number,
+  totalCount: number,
+  formation: SwarmFormation,
+  baseRadiusU: number,
+  baseAltU: number,
+  baseAngleRad: number,
+  elapsedSec: number
+): { x: number; y: number; z: number } {
+  const safeCount = Math.max(1, totalCount);
+  const altWave = ((index % 3) - 1) * 1.35 + Math.sin(elapsedSec * 1.6 + index * 1.1) * 0.35;
+  const y = Math.max(2.0, baseAltU + altWave);
+
+  if (index === 0) {
+    // Lead UAV (#1) stays on the nominal formation anchor
+    return {
+      x: Math.sin(baseAngleRad) * baseRadiusU,
+      y,
+      z: -Math.cos(baseAngleRad) * baseRadiusU,
+    };
+  }
+
+  let angleRad = baseAngleRad;
+  let radiusU = baseRadiusU;
+
+  if (formation === 'converging_wave') {
+    // 360-degree multi-azimuth encirclement with staggered radial echelons
+    const angleStep = (Math.PI * 2) / safeCount;
+    angleRad = baseAngleRad + index * angleStep + Math.sin(elapsedSec * 0.55 + index) * 0.08;
+    const tierOffset = (index % 3) * 0.16 - 0.12;
+    radiusU = Math.max(8, baseRadiusU * (1 + tierOffset));
+  } else if (formation === 'pincer_flank') {
+    // Dual-wing pincer maneuver split +/-58 deg across two flanks
+    const side = index % 2 === 1 ? 1 : -1;
+    const rank = Math.ceil(index / 2);
+    angleRad =
+      baseAngleRad +
+      side * (1.02 + (rank - 1) * 0.16) +
+      Math.sin(elapsedSec * 0.7 + index * 0.8) * 0.06;
+    radiusU = Math.max(8, baseRadiusU * (0.88 + ((rank - 1) % 3) * 0.14));
+  } else {
+    // Saturated corridor V-wedge assault concentrated inside ~36-degree sector
+    const side = index % 2 === 1 ? 1 : -1;
+    const rank = Math.ceil(index / 2);
+    angleRad = baseAngleRad + side * rank * 0.115;
+    radiusU = Math.max(8, baseRadiusU * (0.94 + rank * 0.12));
+  }
+
+  return {
+    x: Math.sin(angleRad) * radiusU,
+    y,
+    z: -Math.cos(angleRad) * radiusU,
+  };
+}
+
+export interface SwarmDroneEvalInput {
+  id: string;
+  posMeters: { x: number; y: number; z: number };
+  speedMs: number;
+  headingDeg: number;
+  isNLOS: boolean;
+  takeoverProgressPct: number;
+}
+
+export function getSwarmDronePilotPosMeters(
+  index: number,
+  basePilotPosMeters: { x: number; z: number }
+): { x: number; z: number } {
+  const cell = index % 3;
+  if (cell === 0) {
+    return basePilotPosMeters;
+  }
+  if (cell === 1) {
+    return {
+      x: basePilotPosMeters.x + 155,
+      z: basePilotPosMeters.z - 120,
+    };
+  }
+  return {
+    x: basePilotPosMeters.x - 165,
+    z: basePilotPosMeters.z - 105,
+  };
+}
+
+export function computeSwarmSummary(
+  swarmCfg: SwarmConfig,
+  drones: SwarmDroneEvalInput[],
+  aesaParams: AESARadarParams,
+  scanAzimuthDeg: number,
+  jammerParams: RFJammerParams,
+  pilotPosMeters: { x: number; z: number },
+  aimAzimuthDeg: number,
+  sweepPhase: number,
+  rfParams: RFSensorParams,
+  stationCoords: StationCoords,
+  uavType: UAVTargetType,
+  activeJamTargetId: string | null
+): SwarmSummaryTelemetry {
+  if (!swarmCfg.enabled || drones.length === 0) {
+    return {
+      enabled: false,
+      totalCount: 0,
+      detectedCount: 0,
+      lockedCount: 0,
+      queuedOverflowCount: 0,
+      radarMaxChannels: swarmCfg.radarMaxChannels,
+      channelUtilizationPct: 0,
+      rfDetectedCount: 0,
+      remoteIdDecodedCount: 0,
+      suppressedCount: 0,
+      unsuppressedThreatCount: 0,
+      activeJamTargetId: null,
+      targets: [],
+    };
+  }
+
+  const rawTargets: SwarmTargetTelemetry[] = drones.map((d, idx) => {
+    const dronePilotMeters = getSwarmDronePilotPosMeters(idx, pilotPosMeters);
+    const rf = computeRFSensorPhysics(
+      rfParams,
+      d.posMeters,
+      d.isNLOS,
+      dronePilotMeters,
+      stationCoords,
+      d.speedMs,
+      d.headingDeg,
+      uavType,
+      idx
+    );
+    const radar = computeAESARadarPhysics(
+      aesaParams,
+      d.posMeters,
+      d.speedMs,
+      d.isNLOS,
+      scanAzimuthDeg,
+      []
+    );
+    const jam = computeRFJammerPhysics(
+      jammerParams,
+      d.posMeters,
+      dronePilotMeters,
+      aimAzimuthDeg,
+      d.isNLOS,
+      sweepPhase,
+      d.takeoverProgressPct,
+      rfParams.uavFlightMode
+    );
+
+    const threatScore =
+      (1 / Math.max(30, radar.uavDistanceM)) * 1000 * (jam.isJammingEffective ? 0.35 : 1.0);
+
+    return {
+      id: d.id,
+      relMeters: d.posMeters,
+      distanceM: radar.uavDistanceM,
+      azimuthDeg: radar.uavAzimuthDeg,
+      elevationDeg: radar.uavElevationDeg,
+      snrDb: radar.snrDb,
+      isNLOS: d.isNLOS,
+      radarStatus: radar.status,
+      radarChannelSlot: null,
+      radarChannelState: 'UNDETECTED',
+      rfStatus: rf.status,
+      rfRxPowerDbm: rf.rxPowerDbm,
+      rfSnrMarginDb: rf.snrMarginDb,
+      remoteIdStatus: rf.remoteId.status,
+      remoteIdUasId: rf.remoteId.uasId,
+      remoteIdUavLat: rf.remoteId.uavLat,
+      remoteIdUavLng: rf.remoteId.uavLng,
+      remoteIdPilotRelMeters: dronePilotMeters,
+      remoteIdPilotLat: rf.remoteId.pilotLat,
+      remoteIdPilotLng: rf.remoteId.pilotLng,
+      remoteIdPilotDistanceM: rf.remoteId.pilotDistanceM,
+      remoteIdPilotAzimuthDeg: rf.remoteId.pilotAzimuthDeg,
+      remoteIdCrcValidPct: rf.remoteId.crcValidPct,
+      jammerEffective: jam.isJammingEffective,
+      failSafeState: jam.failSafeState,
+      threatScore,
+    };
+  });
+
+  // Allocate AESA T/R beam-steering track channels to highest-priority detected threats
+  const detectedIndices = rawTargets
+    .map((t, idx) => ({ idx, t }))
+    .filter(({ t }) => t.radarStatus === 'TRACKING')
+    .sort((a, b) => a.t.distanceM - b.t.distanceM);
+
+  const maxCh = Math.max(1, swarmCfg.radarMaxChannels);
+  let lockedCount = 0;
+  let queuedOverflowCount = 0;
+
+  detectedIndices.forEach(({ idx }, rank) => {
+    if (rank < maxCh) {
+      rawTargets[idx].radarChannelSlot = rank + 1;
+      rawTargets[idx].radarChannelState = 'LOCKED';
+      lockedCount += 1;
+    } else {
+      rawTargets[idx].radarChannelSlot = null;
+      rawTargets[idx].radarChannelState = 'SATURATED_QUEUE';
+      queuedOverflowCount += 1;
+    }
+  });
+
+  const detectedCount = detectedIndices.length;
+  const rfDetectedCount = rawTargets.filter((t) => t.rfStatus === 'DETECTED').length;
+  const remoteIdDecodedCount = rawTargets.filter((t) => t.remoteIdStatus === 'DECODED').length;
+  const suppressedCount = rawTargets.filter((t) => t.jammerEffective).length;
+  const unsuppressedThreatCount = rawTargets.length - suppressedCount;
+  const channelUtilizationPct = Math.min(100, (lockedCount / maxCh) * 100);
+
+  return {
+    enabled: true,
+    totalCount: rawTargets.length,
+    detectedCount,
+    lockedCount,
+    queuedOverflowCount,
+    radarMaxChannels: maxCh,
+    channelUtilizationPct,
+    rfDetectedCount,
+    remoteIdDecodedCount,
+    suppressedCount,
+    unsuppressedThreatCount,
+    activeJamTargetId,
+    targets: rawTargets,
   };
 }

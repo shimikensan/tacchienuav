@@ -13,6 +13,8 @@ import type {
   SimulationTelemetry,
   StationCoords,
   SubsystemId,
+  SwarmConfig,
+  SwarmSummaryTelemetry,
 } from '../types/cuas';
 import {
   CARDINAL_DIRECTION_META,
@@ -25,12 +27,15 @@ import {
   computeRFSensorPhysics,
   computeSensorFusionCue,
   computeSensorFusionPhysics,
+  computeSwarmSummary,
   getAESARadarDomeMetrics,
   getEOIRMetrics,
   getRFJammerMetrics,
   getRFSensorDomeMetrics,
+  getSwarmDroneTargetPosU,
   normalizeAngleDeg,
   xzToAzimuthDeg,
+  type SwarmDroneEvalInput,
 } from '../utils/physics';
 import {
   buildAESARadarModel,
@@ -40,6 +45,7 @@ import {
   buildRFJammerModel,
   buildRFSensorModel,
   buildSafeZonePadModel,
+  buildSwarmFollowerUAVModel,
   buildUAVModel,
   createAESAPanelTexture,
   createBuildingFacadeTexture,
@@ -53,6 +59,7 @@ import {
   type EOIRCameraModelRig,
   type RFJammerModelRig,
   type RFSensorModelRig,
+  type SwarmFollowerUAVRig,
   type UAVModelRig,
 } from './models3d';
 
@@ -67,6 +74,25 @@ export interface SceneConfigState {
   eoIr: EOIRCameraParams;
   rfJammer: RFJammerParams;
   sensorFusion: SensorFusionParams;
+  swarm: SwarmConfig;
+}
+
+const MAX_SWARM_FOLLOWERS = 11;
+
+interface SwarmAgent {
+  rig: SwarmFollowerUAVRig;
+  dropLine: THREE.Line;
+  groundRing: THREE.Mesh;
+  trackBeam: THREE.Mesh;
+  trackRing: THREE.Mesh;
+  queueRing: THREE.Mesh;
+  jamBeamLine: THREE.Line;
+  dfLine: THREE.Line;
+  posU: THREE.Vector3;
+  prevPosU: THREE.Vector3;
+  takeoverPct: number;
+  driftSeed: number;
+  jamOverride: boolean;
 }
 
 interface BirdAgent {
@@ -201,11 +227,16 @@ export class SceneManager {
   private cyberCommandLine!: THREE.Line;
   private spoofGuideLine!: THREE.Line;
 
-  // Actors: UAV & Clutter Birds
+  // Actors: UAV, Swarm Pool & Clutter Birds
   private uavRig!: UAVModelRig;
   private uavDropLine!: THREE.Line;
   private uavGroundRing!: THREE.Mesh;
   private autonomousPathLine!: THREE.Line;
+  private leadQueueRing!: THREE.Mesh;
+  private leadJamBeamLine!: THREE.Line;
+  private swarmGroup = new THREE.Group();
+  private swarmAgents: SwarmAgent[] = [];
+  private activeJamSwarmIdx = 0;
   private birdAgents: BirdAgent[] = [];
   private birdsGroup = new THREE.Group();
 
@@ -885,6 +916,125 @@ export class SceneManager {
     this.autonomousPathLine.visible = false;
     this.scene.add(this.autonomousPathLine);
 
+    // Lead UAV Swarm Queue Reticle (amber diamond when AESA channels saturate) & Jammer Link
+    const queueRingGeo = new THREE.RingGeometry(1.45, 1.85, 4);
+    const queueRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    this.leadQueueRing = new THREE.Mesh(queueRingGeo, queueRingMat);
+    this.leadQueueRing.visible = false;
+    this.leadQueueRing.renderOrder = 7;
+    this.scene.add(this.leadQueueRing);
+
+    this.leadJamBeamLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+      new THREE.LineBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.85 })
+    );
+    this.leadJamBeamLine.visible = false;
+    this.scene.add(this.leadJamBeamLine);
+
+    // Swarm Follower Pool (11 composite quadcopters + dedicated AESA tracking beams & queue reticles)
+    this.scene.add(this.swarmGroup);
+    const sTrackGeo = new THREE.CylinderGeometry(0.06, 0.24, 1, 8, 1, true);
+    sTrackGeo.translate(0, 0.5, 0);
+    sTrackGeo.rotateX(Math.PI / 2);
+    const sTrackMat = new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0.54,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const sLockRingGeo = new THREE.RingGeometry(1.25, 1.55, 20);
+    const sLockRingMat = new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.84,
+      depthWrite: false,
+    });
+    const sDropMat = new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.35 });
+    const sGroundRingGeo = new THREE.RingGeometry(0.55, 0.85, 18);
+
+    for (let i = 0; i < MAX_SWARM_FOLLOWERS; i++) {
+      const rig = buildSwarmFollowerUAVModel();
+      rig.group.visible = false;
+      this.swarmGroup.add(rig.group);
+
+      const dropLine = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 5, 0)]),
+        sDropMat.clone()
+      );
+      dropLine.visible = false;
+      this.swarmGroup.add(dropLine);
+
+      const groundRing = new THREE.Mesh(
+        sGroundRingGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xf43f5e,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.55,
+          depthWrite: false,
+        })
+      );
+      groundRing.rotation.x = -Math.PI / 2;
+      groundRing.position.y = 0.08;
+      groundRing.visible = false;
+      this.swarmGroup.add(groundRing);
+
+      const trackBeam = new THREE.Mesh(sTrackGeo, sTrackMat);
+      trackBeam.position.set(0, 3.6, 0);
+      trackBeam.visible = false;
+      trackBeam.renderOrder = 6;
+      this.swarmGroup.add(trackBeam);
+
+      const trackRing = new THREE.Mesh(sLockRingGeo, sLockRingMat);
+      trackRing.visible = false;
+      trackRing.renderOrder = 7;
+      this.swarmGroup.add(trackRing);
+
+      const queueRing = new THREE.Mesh(queueRingGeo, queueRingMat);
+      queueRing.visible = false;
+      queueRing.renderOrder = 7;
+      this.swarmGroup.add(queueRing);
+
+      const jamBeamLine = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+        new THREE.LineBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.82 })
+      );
+      jamBeamLine.visible = false;
+      this.swarmGroup.add(jamBeamLine);
+
+      const dfLine = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+        new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.82 })
+      );
+      dfLine.visible = false;
+      this.swarmGroup.add(dfLine);
+
+      this.swarmAgents.push({
+        rig,
+        dropLine,
+        groundRing,
+        trackBeam,
+        trackRing,
+        queueRing,
+        jamBeamLine,
+        dfLine,
+        posU: new THREE.Vector3(20, 6, -20),
+        prevPosU: new THREE.Vector3(20, 6, -20),
+        takeoverPct: 0,
+        driftSeed: (i + 1) * 1.37,
+        jamOverride: false,
+      });
+    }
+
     // 5 Clutter Birds for AESA Radar comparison
     this.scene.add(this.birdsGroup);
     const birdConfigs = [
@@ -1001,11 +1151,68 @@ export class SceneManager {
       this.takeoverProgressPct = 0;
     }
 
+    const swarmToggledOn = !prev.swarm.enabled && nextConfig.swarm.enabled;
+    const swarmFormationChanged =
+      prev.swarm.formation !== nextConfig.swarm.formation ||
+      prev.swarm.count !== nextConfig.swarm.count;
+
     this.config = nextConfig;
     this.applyConfig(nextConfig, subsystemChanged);
 
+    if (swarmToggledOn || (nextConfig.swarm.enabled && swarmFormationChanged)) {
+      this.seedSwarmFormationPositions();
+    }
+    if (!nextConfig.swarm.enabled || !nextConfig.rfJammer.txEnabled) {
+      for (const a of this.swarmAgents) {
+        a.jamOverride = false;
+        a.takeoverPct = 0;
+      }
+    }
+
     if (coordsChanged || mapLayerChanged) {
       this.loadTerrainMapTexture(nextConfig.coords, nextConfig.mapLayer);
+    }
+  }
+
+  private seedSwarmFormationPositions() {
+    const cfg = this.config;
+    const orbitM =
+      cfg.subsystem === 'rf-sensor'
+        ? cfg.rfSensor.uavOrbitDistanceM
+        : cfg.subsystem === 'aesa-radar'
+          ? cfg.aesaRadar.uavOrbitDistanceM
+          : cfg.subsystem === 'eo-ir'
+            ? cfg.eoIr.uavOrbitDistanceM
+            : cfg.subsystem === 'sensor-fusion'
+              ? cfg.sensorFusion.uavOrbitDistanceM
+              : 430;
+    const altM =
+      cfg.subsystem === 'rf-sensor'
+        ? cfg.rfSensor.uavAltitudeM
+        : cfg.subsystem === 'aesa-radar'
+          ? cfg.aesaRadar.uavAltitudeM
+          : cfg.subsystem === 'eo-ir'
+            ? cfg.eoIr.uavAltitudeM
+            : cfg.subsystem === 'sensor-fusion'
+              ? cfg.sensorFusion.uavAltitudeM
+              : 95;
+    const baseRadiusU = orbitM * UNITS_PER_METER;
+    const baseAltU = altM * UNITS_PER_METER;
+
+    for (let k = 0; k < this.swarmAgents.length; k++) {
+      const target = getSwarmDroneTargetPosU(
+        k + 1,
+        cfg.swarm.count,
+        cfg.swarm.formation,
+        baseRadiusU,
+        baseAltU,
+        this.uavOrbitAngleRad,
+        this.elapsedSec
+      );
+      this.swarmAgents[k].posU.set(target.x, target.y, target.z);
+      this.swarmAgents[k].prevPosU.set(target.x, target.y, target.z);
+      this.swarmAgents[k].jamOverride = false;
+      this.swarmAgents[k].takeoverPct = 0;
     }
   }
 
@@ -1055,6 +1262,7 @@ export class SceneManager {
     const rU = orbitM * UNITS_PER_METER;
     this.uavPosU.set(Math.sin(this.uavOrbitAngleRad) * rU, altM * UNITS_PER_METER, -Math.cos(this.uavOrbitAngleRad) * rU);
     this.uavPrevPosU.copy(this.uavPosU);
+    this.seedSwarmFormationPositions();
   }
 
   /* ==========================================================================
@@ -1770,11 +1978,58 @@ export class SceneManager {
     this.eoIrFrustumPivot.rotation.y = eoPanRad;
     this.eoIrFrustumPivot.rotation.x = eoTiltRad;
 
+    // Determine Swarm-aware Jammer aim target when Swarm + Auto-Track is active
+    const swarmEnabled = cfg.swarm.enabled;
+    const swarmCount = swarmEnabled
+      ? Math.max(2, Math.min(MAX_SWARM_FOLLOWERS + 1, cfg.swarm.count))
+      : 1;
+    let aimTargetPosU = this.uavPosU;
+    let activeJamTargetId: string | null = swarmEnabled ? 'SWM-01' : null;
+
+    if (swarmEnabled && cfg.subsystem === 'rf-jammer') {
+      if (cfg.swarm.jammerSwarmPolicy === 'time_share_slew') {
+        this.activeJamSwarmIdx = Math.floor(this.elapsedSec / 1.7) % swarmCount;
+      } else {
+        // Priority Threat: aim at closest unsuppressed swarm drone (or closest overall)
+        let bestIdx = 0;
+        let bestScore = Infinity;
+        for (let idx = 0; idx < swarmCount; idx++) {
+          const p = idx === 0 ? this.uavPosU : this.swarmAgents[idx - 1].posU;
+          const distU = Math.hypot(p.x, p.y, p.z);
+          const alreadyOverride =
+            idx === 0 ? this.jammerUavOverride : this.swarmAgents[idx - 1].jamOverride;
+          const penalty = alreadyOverride ? 80 : 0;
+          if (distU + penalty < bestScore) {
+            bestScore = distU + penalty;
+            bestIdx = idx;
+          }
+        }
+        this.activeJamSwarmIdx = bestIdx;
+      }
+      aimTargetPosU =
+        this.activeJamSwarmIdx === 0
+          ? this.uavPosU
+          : this.swarmAgents[this.activeJamSwarmIdx - 1].posU;
+      activeJamTargetId = `SWM-${String(this.activeJamSwarmIdx + 1).padStart(2, '0')}`;
+    } else {
+      this.activeJamSwarmIdx = 0;
+    }
+
+    const jamTargetAzDeg = xzToAzimuthDeg(aimTargetPosU.x, aimTargetPosU.z);
+    const jamTargetHorizU = Math.max(0.5, Math.hypot(aimTargetPosU.x, aimTargetPosU.z));
+    const jamTargetElevDeg = THREE.MathUtils.radToDeg(
+      Math.atan2(aimTargetPosU.y - 3.83, jamTargetHorizU)
+    );
+
     // Update Jammer Aim Azimuth/Elevation (Auto-Track vs Manual)
     if (cfg.rfJammer.autoTrack) {
-      const diff = ((uavAzNowDeg - this.jammerCurrentAimAzDeg + 540) % 360) - 180;
-      this.jammerCurrentAimAzDeg = normalizeAngleDeg(this.jammerCurrentAimAzDeg + diff * Math.min(1, dt * 6));
-      this.jammerCurrentAimElevDeg += (uavElevFromJammerDeg - this.jammerCurrentAimElevDeg) * Math.min(1, dt * 6);
+      const diff = ((jamTargetAzDeg - this.jammerCurrentAimAzDeg + 540) % 360) - 180;
+      const trackRate = swarmEnabled ? 11 : 6;
+      this.jammerCurrentAimAzDeg = normalizeAngleDeg(
+        this.jammerCurrentAimAzDeg + diff * Math.min(1, dt * trackRate)
+      );
+      this.jammerCurrentAimElevDeg +=
+        (jamTargetElevDeg - this.jammerCurrentAimElevDeg) * Math.min(1, dt * trackRate);
     } else {
       const diff = ((cfg.rfJammer.manualAzimuthDeg - this.jammerCurrentAimAzDeg + 540) % 360) - 180;
       this.jammerCurrentAimAzDeg = normalizeAngleDeg(this.jammerCurrentAimAzDeg + diff * Math.min(1, dt * 7));
@@ -1963,11 +2218,13 @@ export class SceneManager {
     let beaconHex = 0x38bdf8;
     if (cfg.subsystem === 'rf-sensor') {
       beaconHex =
-        rfTelem.status === 'DETECTED'
-          ? 0x22d3ee
-          : rfTelem.status === 'RF_SILENT'
-            ? 0xf59e0b
-            : 0x64748b;
+        rfTelem.remoteId.status === 'DECODED'
+          ? 0x34d399
+          : rfTelem.status === 'DETECTED'
+            ? 0x22d3ee
+            : rfTelem.status === 'RF_SILENT'
+              ? 0xf59e0b
+              : 0x64748b;
     } else if (cfg.subsystem === 'aesa-radar') {
       beaconHex =
         aesaTelem.status === 'TRACKING'
@@ -2294,6 +2551,395 @@ export class SceneManager {
       }
     }
 
+    // 5B. Update UAV Swarm Follower Kinematics, AESA Channel Allocation & Multi-Target Jamming
+    const swarmBaseOrbitM =
+      cfg.subsystem === 'rf-sensor'
+        ? cfg.rfSensor.uavOrbitDistanceM
+        : cfg.subsystem === 'aesa-radar'
+          ? cfg.aesaRadar.uavOrbitDistanceM
+          : cfg.subsystem === 'eo-ir'
+            ? cfg.eoIr.uavOrbitDistanceM
+            : isFusion
+              ? cfg.sensorFusion.uavOrbitDistanceM
+              : 430;
+    const swarmBaseAltM =
+      cfg.subsystem === 'rf-sensor'
+        ? cfg.rfSensor.uavAltitudeM
+        : cfg.subsystem === 'aesa-radar'
+          ? cfg.aesaRadar.uavAltitudeM
+          : cfg.subsystem === 'eo-ir'
+            ? cfg.eoIr.uavAltitudeM
+            : isFusion
+              ? cfg.sensorFusion.uavAltitudeM
+              : 95;
+    const swarmBaseRadiusU = swarmBaseOrbitM * UNITS_PER_METER;
+    const swarmBaseAltU = swarmBaseAltM * UNITS_PER_METER;
+
+    let swarmSummary: SwarmSummaryTelemetry = {
+      enabled: false,
+      totalCount: 0,
+      detectedCount: 0,
+      lockedCount: 0,
+      queuedOverflowCount: 0,
+      radarMaxChannels: cfg.swarm.radarMaxChannels,
+      channelUtilizationPct: 0,
+      rfDetectedCount: 0,
+      remoteIdDecodedCount: 0,
+      suppressedCount: 0,
+      unsuppressedThreatCount: 0,
+      activeJamTargetId: null,
+      targets: [],
+    };
+
+    if (swarmEnabled) {
+      this.swarmGroup.visible = true;
+      const swarmInputs: SwarmDroneEvalInput[] = [
+        {
+          id: 'SWM-01',
+          posMeters: uavPosMeters,
+          speedMs: uavSpeedMs,
+          headingDeg: uavHeadingDeg,
+          isNLOS: losCheck.isNLOS,
+          takeoverProgressPct: this.takeoverProgressPct,
+        },
+      ];
+
+      const activeFollowers = swarmCount - 1;
+      for (let k = 0; k < this.swarmAgents.length; k++) {
+        const agent = this.swarmAgents[k];
+        const active = k < activeFollowers;
+        agent.rig.group.visible = active;
+        agent.dropLine.visible = active;
+        agent.groundRing.visible = active;
+        if (!active) {
+          agent.trackBeam.visible = false;
+          agent.trackRing.visible = false;
+          agent.queueRing.visible = false;
+          agent.jamBeamLine.visible = false;
+          agent.dfLine.visible = false;
+          continue;
+        }
+
+        for (let r = 0; r < agent.rig.rotors.length; r++) {
+          agent.rig.rotors[r].rotation.y += dt * (r % 2 === 0 ? 42 : -42);
+        }
+
+        agent.prevPosU.copy(agent.posU);
+        const fLos = this.checkUrbanLOS(stationOriginY, agent.posU);
+        const fPosMeters = {
+          x: agent.posU.x * METERS_PER_UNIT,
+          y: agent.posU.y * METERS_PER_UNIT,
+          z: agent.posU.z * METERS_PER_UNIT,
+        };
+
+        // Advance Cyber Takeover handshake per swarm drone if active
+        if (
+          !isAutonomousSilent &&
+          cfg.subsystem === 'rf-jammer' &&
+          cfg.rfJammer.countermeasureMode === 'takeover' &&
+          cfg.rfJammer.txEnabled
+        ) {
+          const fJamRangeM = getRFJammerMetrics(cfg.rfJammer).effectiveRangeM;
+          const fDistM = Math.hypot(fPosMeters.x, fPosMeters.y, fPosMeters.z);
+          const fAzDeg = xzToAzimuthDeg(agent.posU.x, agent.posU.z);
+          const fAimErr = Math.abs(((fAzDeg - this.jammerCurrentAimAzDeg + 540) % 360) - 180);
+          const fAimed = cfg.rfJammer.antennaType === 'omni' || fAimErr <= 24;
+          if (!fLos.isNLOS && fAimed && fDistM <= fJamRangeM) {
+            agent.takeoverPct = Math.min(100, agent.takeoverPct + dt * 48);
+          } else if (agent.takeoverPct < 100) {
+            agent.takeoverPct = Math.max(0, agent.takeoverPct - dt * 28);
+          }
+        } else {
+          agent.takeoverPct = 0;
+        }
+
+        const fJam = computeRFJammerPhysics(
+          cfg.rfJammer,
+          fPosMeters,
+          pilotPosMeters,
+          this.jammerCurrentAimAzDeg,
+          fLos.isNLOS,
+          sweepPhase,
+          agent.takeoverPct,
+          cfg.rfSensor.uavFlightMode
+        );
+
+        // Execute soft-kill countermeasure motion OR formation patrol
+        if (cfg.subsystem === 'rf-jammer' && fJam.failSafeState !== 'NORMAL') {
+          agent.jamOverride = true;
+          const fs = fJam.failSafeState;
+          if (fs === 'FORCED_LANDING') {
+            agent.posU.y = Math.max(0.35, agent.posU.y - dt * 1.7);
+            agent.rig.group.rotation.z = Math.sin(this.elapsedSec * 8 + k) * 0.08;
+          } else if (fs === 'RTH') {
+            const dx = this.pilotStationGroup.position.x - agent.posU.x;
+            const dz = this.pilotStationGroup.position.z - agent.posU.z;
+            const d = Math.hypot(dx, dz);
+            if (d > 2.2) {
+              agent.posU.x += (dx / d) * 2.5 * dt;
+              agent.posU.z += (dz / d) * 2.5 * dt;
+            }
+          } else if (fs === 'ATTI') {
+            agent.driftSeed += dt;
+            agent.posU.x += (1.3 + Math.sin(agent.driftSeed * 1.8) * 0.8) * dt;
+            agent.posU.z += (0.7 + Math.cos(agent.driftSeed * 1.4) * 0.8) * dt;
+            agent.rig.group.rotation.z = Math.sin(agent.driftSeed * 5) * 0.22;
+          } else if (fs === 'SPOOFED_REDIRECT' || (fs === 'TAKEOVER_CONTROL' && cfg.rfJammer.takeoverCommand === 'escort_safe_zone')) {
+            const dx = this.safeZonePadGroup.position.x - agent.posU.x;
+            const dz = this.safeZonePadGroup.position.z - agent.posU.z;
+            const d = Math.hypot(dx, dz);
+            if (d > 1.5) {
+              agent.posU.x += (dx / d) * 3.0 * dt;
+              agent.posU.z += (dz / d) * 3.0 * dt;
+              agent.posU.y += (5.0 - agent.posU.y) * Math.min(1, dt * 1.6);
+            } else {
+              agent.posU.y = Math.max(0.45, agent.posU.y - dt * 1.4);
+            }
+          } else if (fs === 'SPOOFED_PUSHBACK') {
+            const dir = CARDINAL_DIRECTION_META[cfg.rfJammer.spoofPushDirection] ?? CARDINAL_DIRECTION_META.N;
+            if (Math.hypot(agent.posU.x, agent.posU.z) < 145) {
+              agent.posU.x += dir.vecX * 3.4 * dt;
+              agent.posU.z += dir.vecZ * 3.4 * dt;
+            }
+          }
+        } else if (cfg.subsystem !== 'rf-jammer' || !agent.jamOverride) {
+          const target = getSwarmDroneTargetPosU(
+            k + 1,
+            swarmCount,
+            cfg.swarm.formation,
+            swarmBaseRadiusU,
+            swarmBaseAltU,
+            this.uavOrbitAngleRad,
+            this.elapsedSec
+          );
+          const dk = 1 - Math.exp(-4.5 * dt);
+          agent.posU.x += (target.x - agent.posU.x) * dk;
+          agent.posU.y += (target.y - agent.posU.y) * dk;
+          agent.posU.z += (target.z - agent.posU.z) * dk;
+          agent.rig.group.rotation.z *= Math.max(0, 1 - dt * 5);
+        }
+
+        agent.rig.group.position.copy(agent.posU);
+        const fvx = agent.posU.x - agent.prevPosU.x;
+        const fvz = agent.posU.z - agent.prevPosU.z;
+        if (Math.hypot(fvx, fvz) > 0.002) {
+          agent.rig.group.rotation.y = Math.atan2(-fvx, -fvz);
+        }
+
+        const fDropAttr = agent.dropLine.geometry.attributes.position as THREE.BufferAttribute;
+        fDropAttr.setXYZ(0, agent.posU.x, 0.08, agent.posU.z);
+        fDropAttr.setXYZ(1, agent.posU.x, agent.posU.y, agent.posU.z);
+        fDropAttr.needsUpdate = true;
+        agent.groundRing.position.set(agent.posU.x, 0.08, agent.posU.z);
+
+        const fSpeedMs = Math.min(
+          35,
+          (agent.posU.distanceTo(agent.prevPosU) * METERS_PER_UNIT) / Math.max(0.001, dt)
+        );
+        const fHeadingDeg =
+          Math.hypot(fvx, fvz) > 0.0005
+            ? xzToAzimuthDeg(fvx, fvz)
+            : normalizeAngleDeg(xzToAzimuthDeg(agent.posU.x, agent.posU.z) + 90);
+        swarmInputs.push({
+          id: `SWM-${String(k + 2).padStart(2, '0')}`,
+          posMeters: {
+            x: agent.posU.x * METERS_PER_UNIT,
+            y: agent.posU.y * METERS_PER_UNIT,
+            z: agent.posU.z * METERS_PER_UNIT,
+          },
+          speedMs: fSpeedMs,
+          headingDeg: fHeadingDeg,
+          isNLOS: fLos.isNLOS,
+          takeoverProgressPct: agent.takeoverPct,
+        });
+      }
+
+      swarmSummary = computeSwarmSummary(
+        cfg.swarm,
+        swarmInputs,
+        cfg.aesaRadar,
+        scanAzimuthDeg,
+        cfg.rfJammer,
+        pilotPosMeters,
+        this.jammerCurrentAimAzDeg,
+        sweepPhase,
+        cfg.rfSensor,
+        cfg.coords,
+        cfg.eoIr.targetUavType,
+        activeJamTargetId
+      );
+
+      // Keep Pilot locator & emerald Remote ID ground link visible if ANY swarm UAV has Remote ID decoded
+      if (rfVisualActive && swarmSummary.remoteIdDecodedCount > 0) {
+        const px = this.pilotStationGroup.position.x;
+        const pz = this.pilotStationGroup.position.z;
+        const rfOx = this.rfSensorRig.group.position.x;
+        const rfOz = this.rfSensorRig.group.position.z;
+        this.pilotStationGroup.visible = true;
+        this.pilotLinkLine.visible = true;
+        this.remoteIdPilotLine.visible = true;
+        this.remoteIdPilotRing.visible = true;
+
+        const ridAttr = this.remoteIdPilotLine.geometry.attributes.position as THREE.BufferAttribute;
+        ridAttr.setXYZ(0, rfOx, 4.65, rfOz);
+        ridAttr.setXYZ(1, px, 2.2, pz);
+        ridAttr.needsUpdate = true;
+
+        const pAttr = this.pilotLinkLine.geometry.attributes.position as THREE.BufferAttribute;
+        pAttr.setXYZ(0, px, 3.25, pz);
+        pAttr.setXYZ(1, this.uavPosU.x, this.uavPosU.y, this.uavPosU.z);
+        pAttr.needsUpdate = true;
+
+        const pulse = 1 + 0.22 * Math.sin(this.elapsedSec * 4.5);
+        this.remoteIdPilotRing.position.set(px, 0.12, pz);
+        this.remoteIdPilotRing.scale.set(pulse, pulse, 1);
+      }
+
+      // Apply AESA Channel Allocation & Jammer Engagement visuals to Lead + Followers
+      const leadTarget = swarmSummary.targets[0];
+      if (leadTarget) {
+        if (aesaVisualActive) {
+          if (leadTarget.radarChannelState === 'LOCKED') {
+            this.trackingBeamMesh.visible = true;
+            this.trackingLockRing.visible = true;
+            this.leadQueueRing.visible = false;
+          } else if (leadTarget.radarChannelState === 'SATURATED_QUEUE') {
+            this.trackingBeamMesh.visible = false;
+            this.trackingLockRing.visible = false;
+            this.leadQueueRing.visible = true;
+            this.leadQueueRing.position.copy(this.uavPosU);
+            this.leadQueueRing.lookAt(this.camera.position);
+            this.leadQueueRing.rotation.z = this.elapsedSec * 2.2;
+          } else {
+            this.trackingBeamMesh.visible = false;
+            this.trackingLockRing.visible = false;
+            this.leadQueueRing.visible = false;
+          }
+        } else {
+          this.leadQueueRing.visible = false;
+        }
+
+        if (cfg.subsystem === 'rf-jammer' && leadTarget.jammerEffective) {
+          this.leadJamBeamLine.visible = true;
+          const ljAttr = this.leadJamBeamLine.geometry.attributes.position as THREE.BufferAttribute;
+          ljAttr.setXYZ(0, 0, 3.83, 0);
+          ljAttr.setXYZ(1, this.uavPosU.x, this.uavPosU.y, this.uavPosU.z);
+          ljAttr.needsUpdate = true;
+          (this.leadJamBeamLine.material as THREE.LineBasicMaterial).color.setHex(
+            leadTarget.failSafeState === 'TAKEOVER_CONTROL'
+              ? 0x22d3ee
+              : leadTarget.failSafeState === 'SPOOFED_REDIRECT' ||
+                  leadTarget.failSafeState === 'SPOOFED_PUSHBACK'
+                ? 0xc084fc
+                : 0xf97316
+          );
+        } else {
+          this.leadJamBeamLine.visible = false;
+        }
+      }
+
+      for (let k = 0; k < activeFollowers; k++) {
+        const agent = this.swarmAgents[k];
+        const tInfo = swarmSummary.targets[k + 1];
+        if (!tInfo) continue;
+
+        let fHex = 0x64748b;
+        if (aesaVisualActive) {
+          fHex =
+            tInfo.radarChannelState === 'LOCKED'
+              ? 0xef4444
+              : tInfo.radarChannelState === 'SATURATED_QUEUE'
+                ? 0xf59e0b
+                : 0x64748b;
+        } else if (cfg.subsystem === 'rf-jammer') {
+          fHex =
+            tInfo.failSafeState === 'TAKEOVER_CONTROL'
+              ? 0x22d3ee
+              : tInfo.failSafeState === 'SPOOFED_REDIRECT' ||
+                  tInfo.failSafeState === 'SPOOFED_PUSHBACK' ||
+                  tInfo.failSafeState === 'ATTI'
+                ? 0xc084fc
+                : tInfo.failSafeState === 'RTH' || tInfo.failSafeState === 'FORCED_LANDING'
+                  ? 0xf59e0b
+                  : 0xef4444;
+        } else if (rfVisualActive) {
+          fHex =
+            tInfo.remoteIdStatus === 'DECODED'
+              ? 0x34d399
+              : tInfo.rfStatus === 'DETECTED'
+                ? 0x22d3ee
+                : tInfo.rfStatus === 'RF_SILENT'
+                  ? 0xf59e0b
+                  : 0x64748b;
+        } else {
+          fHex = isAutonomousSilent ? 0xf59e0b : 0x38bdf8;
+        }
+        agent.rig.beaconMat.color.setHex(fHex);
+        agent.rig.beaconMat.emissive.setHex(fHex);
+        (agent.groundRing.material as THREE.MeshBasicMaterial).color.setHex(fHex);
+        (agent.dropLine.material as THREE.LineBasicMaterial).color.setHex(fHex);
+
+        if (rfVisualActive && tInfo.rfStatus === 'DETECTED') {
+          agent.dfLine.visible = true;
+          const dfPos = agent.dfLine.geometry.attributes.position as THREE.BufferAttribute;
+          dfPos.setXYZ(0, this.rfSensorRig.group.position.x, 4.65, this.rfSensorRig.group.position.z);
+          dfPos.setXYZ(1, agent.posU.x, agent.posU.y, agent.posU.z);
+          dfPos.needsUpdate = true;
+          (agent.dfLine.material as THREE.LineBasicMaterial).color.setHex(
+            tInfo.remoteIdStatus === 'DECODED' ? 0x34d399 : 0x22d3ee
+          );
+        } else {
+          agent.dfLine.visible = false;
+        }
+
+        if (aesaVisualActive && tInfo.radarChannelState === 'LOCKED') {
+          agent.trackBeam.visible = true;
+          agent.trackRing.visible = true;
+          agent.queueRing.visible = false;
+          this._originV.set(0, 3.6, 0);
+          const dU = this._originV.distanceTo(agent.posU);
+          agent.trackBeam.lookAt(agent.posU);
+          agent.trackBeam.scale.set(1, 1, dU);
+          agent.trackRing.position.copy(agent.posU);
+          agent.trackRing.lookAt(this.camera.position);
+          agent.trackRing.rotation.z = this.elapsedSec * 1.9 + k;
+        } else if (aesaVisualActive && tInfo.radarChannelState === 'SATURATED_QUEUE') {
+          agent.trackBeam.visible = false;
+          agent.trackRing.visible = false;
+          agent.queueRing.visible = true;
+          agent.queueRing.position.copy(agent.posU);
+          agent.queueRing.lookAt(this.camera.position);
+          agent.queueRing.rotation.z = this.elapsedSec * 2.4 + k;
+        } else {
+          agent.trackBeam.visible = false;
+          agent.trackRing.visible = false;
+          agent.queueRing.visible = false;
+        }
+
+        if (cfg.subsystem === 'rf-jammer' && tInfo.jammerEffective) {
+          agent.jamBeamLine.visible = true;
+          const jAttr = agent.jamBeamLine.geometry.attributes.position as THREE.BufferAttribute;
+          jAttr.setXYZ(0, 0, 3.83, 0);
+          jAttr.setXYZ(1, agent.posU.x, agent.posU.y, agent.posU.z);
+          jAttr.needsUpdate = true;
+          (agent.jamBeamLine.material as THREE.LineBasicMaterial).color.setHex(
+            tInfo.failSafeState === 'TAKEOVER_CONTROL'
+              ? 0x22d3ee
+              : tInfo.failSafeState === 'SPOOFED_REDIRECT' ||
+                  tInfo.failSafeState === 'SPOOFED_PUSHBACK'
+                ? 0xc084fc
+                : 0xf97316
+          );
+        } else {
+          agent.jamBeamLine.visible = false;
+        }
+      }
+    } else {
+      this.swarmGroup.visible = false;
+      this.leadQueueRing.visible = false;
+      this.leadJamBeamLine.visible = false;
+    }
+
     // 6. Emit throttled telemetry (~16 Hz) to React HUD & Leaflet Mini-Map
     const now = performance.now();
     if (now - this.lastTelemetryEmitMs > 60) {
@@ -2319,6 +2965,7 @@ export class SceneManager {
         eoIr: eoIrTelem,
         rfJammer: jammerTelem,
         sensorFusion: fusionTelem,
+        swarm: swarmSummary,
       });
     }
   }

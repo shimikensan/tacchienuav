@@ -41,6 +41,9 @@ import type {
   SimulationTelemetry,
   SpoofingScenario,
   SubsystemId,
+  SwarmConfig,
+  SwarmFormation,
+  SwarmJammerPolicy,
   TakeoverCommand,
   UAVTargetType,
   WeatherCondition,
@@ -61,6 +64,8 @@ interface ControlPanelProps {
   onChangeRFJammer: (patch: Partial<RFJammerParams>) => void;
   sensorFusion: SensorFusionParams;
   onChangeSensorFusion: (patch: Partial<SensorFusionParams>) => void;
+  swarm: SwarmConfig;
+  onChangeSwarm: (patch: Partial<SwarmConfig>) => void;
   telemetry: SimulationTelemetry | null;
   onResetUAV: () => void;
   onSwitchSubsystem?: (sub: SubsystemId) => void;
@@ -80,6 +85,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onChangeRFJammer,
   sensorFusion,
   onChangeSensorFusion,
+  swarm,
+  onChangeSwarm,
   telemetry,
   onResetUAV,
   onSwitchSubsystem,
@@ -398,9 +405,78 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     ))}
                   </div>
 
-                  {/* Live Decoded Remote ID Packet Card */}
+                  {/* Live Decoded Remote ID Packet Card (Single UAV or Full Swarm Table) */}
                   {(() => {
                     const rid = telemetry?.rfSensor.remoteId;
+                    const swarmActive = Boolean(telemetry?.swarm.enabled);
+                    const swarmTargets = telemetry?.swarm.targets ?? [];
+                    const swarmDecodedCount = telemetry?.swarm.remoteIdDecodedCount ?? 0;
+                    const swarmRfCount = telemetry?.swarm.rfDetectedCount ?? 0;
+
+                    if (swarmActive && telemetry) {
+                      return (
+                        <div className="rounded-md border border-emerald-500/35 bg-slate-950/85 p-2.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums">
+                            <span className="font-bold text-emerald-300">
+                              BẦY ĐÀN RID: {swarmDecodedCount}/{telemetry.swarm.totalCount} GIẢI MÃ
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/40 shrink-0">
+                              RF {swarmRfCount}/{telemetry.swarm.totalCount}
+                            </span>
+                          </div>
+
+                          <div className="max-h-44 overflow-y-auto hud-scroll space-y-1 pr-0.5">
+                            {swarmTargets.map((tgt) => {
+                              const ok = tgt.remoteIdStatus === 'DECODED';
+                              const badgeCls = ok
+                                ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+                                : tgt.remoteIdStatus === 'BAND_MISMATCH' ||
+                                    tgt.remoteIdStatus === 'WEAK_SIGNAL'
+                                  ? 'border-amber-500/40 bg-amber-950/25 text-amber-200'
+                                  : 'border-slate-800 bg-slate-900/70 text-slate-500';
+                              const statusLabel = ok
+                                ? `CRC ${tgt.remoteIdCrcValidPct.toFixed(0)}%`
+                                : tgt.remoteIdStatus === 'BAND_MISMATCH'
+                                  ? 'LỆCH BAND'
+                                  : tgt.remoteIdStatus === 'WEAK_SIGNAL'
+                                    ? 'SNR YẾU'
+                                    : tgt.rfStatus === 'RF_SILENT'
+                                      ? 'MÙ RF'
+                                      : 'MẤT KHÓA';
+
+                              return (
+                                <div
+                                  key={tgt.id}
+                                  className={`rounded border px-2 py-1 font-mono text-[9.5px] tabular-nums space-y-0.5 ${badgeCls}`}
+                                >
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="font-bold truncate">
+                                      {tgt.id} · {ok ? tgt.remoteIdUasId : '---'}
+                                    </span>
+                                    <span className="font-semibold shrink-0">{statusLabel}</span>
+                                  </div>
+                                  {ok ? (
+                                    <div className="flex items-center justify-between gap-1 text-[9px] text-slate-300">
+                                      <span>
+                                        UAV {Math.round(tgt.distanceM)}m ({Math.round(tgt.azimuthDeg)}°)
+                                      </span>
+                                      <span className="text-emerald-300">
+                                        PLT {Math.round(tgt.remoteIdPilotDistanceM)}m ({Math.round(tgt.remoteIdPilotAzimuthDeg)}°)
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <div className="text-[9px] text-slate-400">
+                                      Cự ly {Math.round(tgt.distanceM)}m · {Math.round(tgt.azimuthDeg)}° · Rx {tgt.rfRxPowerDbm.toFixed(0)} dBm
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    }
+
                     const decoded = rid?.status === 'DECODED';
                     return (
                       <div className="rounded-md border border-slate-800 bg-slate-950/85 p-2.5 space-y-2">
@@ -510,6 +586,66 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     />
                   </div>
                 </>
+              )}
+            </div>
+
+            {/* Quick Swarm Scenario Toggle inside RF Sensor */}
+            <div className="pt-2.5 border-t border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold text-cyan-300">
+                  <ShieldAlert className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span>Giải mã Bầy đàn UAV ({swarm.count} chiếc)</span>
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={swarm.enabled}
+                  onClick={() => onChangeSwarm({ enabled: !swarm.enabled })}
+                  className={`px-2.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer ${
+                    swarm.enabled
+                      ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/60'
+                      : 'bg-slate-800 text-slate-400 border border-slate-700'
+                  }`}
+                >
+                  {swarm.enabled ? 'BẬT' : 'TẮT'}
+                </button>
+              </div>
+
+              {swarm.enabled && (
+                <div className="rounded-md border border-cyan-500/30 bg-slate-950/75 p-2.5 space-y-2">
+                  <SliderField
+                    label="Số lượng UAV bầy đàn"
+                    valueText={`${swarm.count} chiếc`}
+                    min={4}
+                    max={12}
+                    step={1}
+                    value={swarm.count}
+                    accent="cyan"
+                    onChange={(v) => onChangeSwarm({ count: v })}
+                  />
+                  <div className="grid grid-cols-3 gap-1 p-1 rounded bg-slate-900/90 border border-slate-800">
+                    {(
+                      [
+                        { id: 'converging_wave', label: 'Vây ép 360°' },
+                        { id: 'pincer_flank', label: 'Gọng kìm' },
+                        { id: 'saturated_corridor', label: 'Mũi tên' },
+                      ] as { id: SwarmFormation; label: string }[]
+                    ).map((fm) => (
+                      <button
+                        key={fm.id}
+                        type="button"
+                        onClick={() => onChangeSwarm({ formation: fm.id })}
+                        className={`py-1 px-1 rounded text-[10px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                          swarm.formation === fm.id
+                            ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/50'
+                            : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                        }`}
+                      >
+                        {fm.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
 
@@ -747,6 +883,158 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               >
                 {aesaRadar.enableBirds ? 'BẬT' : 'TẮT'}
               </button>
+            </div>
+
+            {/* Swarm Scenario & AESA Radar Channel Allocation Matrix */}
+            <div className="pt-2.5 border-t border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold text-rose-300">
+                  <ShieldAlert className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span>Tấn công bầy đàn UAV & Kênh AESA</span>
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={swarm.enabled}
+                  onClick={() => onChangeSwarm({ enabled: !swarm.enabled })}
+                  className={`px-2.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer ${
+                    swarm.enabled
+                      ? 'bg-rose-500/25 text-rose-200 border border-rose-500/60'
+                      : 'bg-slate-800 text-slate-400 border border-slate-700'
+                  }`}
+                >
+                  {swarm.enabled ? 'BẬT' : 'TẮT'}
+                </button>
+              </div>
+
+              {swarm.enabled && (
+                <div className="rounded-md border border-rose-500/30 bg-slate-950/75 p-2.5 space-y-2.5">
+                  <SliderField
+                    label="Số lượng UAV bầy đàn"
+                    valueText={`${swarm.count} chiếc`}
+                    min={4}
+                    max={12}
+                    step={1}
+                    value={swarm.count}
+                    accent="emerald"
+                    onChange={(v) => onChangeSwarm({ count: v })}
+                  />
+
+                  <div className="space-y-1">
+                    <div className="text-[10.5px] font-medium text-slate-300">Đội hình tấn công bầy đàn</div>
+                    <div className="grid grid-cols-3 gap-1 p-1 rounded bg-slate-900/90 border border-slate-800">
+                      {(
+                        [
+                          { id: 'converging_wave', label: 'Vây ép 360°' },
+                          { id: 'pincer_flank', label: 'Gọng kìm' },
+                          { id: 'saturated_corridor', label: 'Mũi tên' },
+                        ] as { id: SwarmFormation; label: string }[]
+                      ).map((fm) => (
+                        <button
+                          key={fm.id}
+                          type="button"
+                          onClick={() => onChangeSwarm({ formation: fm.id })}
+                          className={`py-1 px-1 rounded text-[10px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                            swarm.formation === fm.id
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
+                              : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                          }`}
+                        >
+                          {fm.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <SliderField
+                    label="Số kênh bám bắt tối đa (TWS)"
+                    valueText={`${swarm.radarMaxChannels} kênh`}
+                    min={2}
+                    max={12}
+                    step={1}
+                    value={swarm.radarMaxChannels}
+                    accent="emerald"
+                    onChange={(v) => onChangeSwarm({ radarMaxChannels: v })}
+                  />
+
+                  {telemetry && (
+                    <div className="pt-1.5 border-t border-slate-800/90 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                        <span className="text-slate-400">
+                          PHÂN BỔ KÊNH:{' '}
+                          <strong
+                            className={
+                              telemetry.swarm.queuedOverflowCount > 0
+                                ? 'text-amber-300'
+                                : 'text-emerald-300'
+                            }
+                          >
+                            {telemetry.swarm.lockedCount}/{telemetry.swarm.radarMaxChannels}
+                          </strong>
+                        </span>
+                        <span className="text-slate-400">
+                          CHỜ:{' '}
+                          <strong
+                            className={
+                              telemetry.swarm.queuedOverflowCount > 0
+                                ? 'text-amber-300'
+                                : 'text-slate-300'
+                            }
+                          >
+                            {telemetry.swarm.queuedOverflowCount}
+                          </strong>{' '}
+                          · MÙ:{' '}
+                          <strong className="text-slate-400">
+                            {Math.max(
+                              0,
+                              telemetry.swarm.totalCount - telemetry.swarm.detectedCount
+                            )}
+                          </strong>
+                        </span>
+                      </div>
+
+                      <div className="h-1.5 w-full rounded bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-150 ${
+                            telemetry.swarm.queuedOverflowCount > 0
+                              ? 'bg-amber-400'
+                              : 'bg-emerald-400'
+                          }`}
+                          style={{
+                            width: `${Math.min(100, Math.round(telemetry.swarm.channelUtilizationPct))}%`,
+                          }}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-1 pt-0.5 font-mono text-[9.5px] tabular-nums">
+                        {telemetry.swarm.targets.map((tgt) => {
+                          const badgeCls =
+                            tgt.radarChannelState === 'LOCKED'
+                              ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
+                              : tgt.radarChannelState === 'SATURATED_QUEUE'
+                                ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                                : 'border-slate-800 bg-slate-900/70 text-slate-500';
+                          const statusTxt =
+                            tgt.radarChannelState === 'LOCKED'
+                              ? `K${tgt.radarChannelSlot}`
+                              : tgt.radarChannelState === 'SATURATED_QUEUE'
+                                ? 'CHỜ'
+                                : 'MÙ';
+                          return (
+                            <div
+                              key={tgt.id}
+                              className={`flex items-center justify-between px-1.5 py-0.5 rounded border ${badgeCls}`}
+                            >
+                              <span>{tgt.id.replace('SWM-', '#')}</span>
+                              <strong>{statusTxt}</strong>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* UAV Orbit Controls for LOS / Cone Testing */}
@@ -1727,6 +2015,158 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 )}
               </>
             )}
+
+            {/* Swarm Multi-Target EW Engagement & Suppression Scoreboard */}
+            <div className="pt-2.5 border-t border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+                  <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>Chế áp Bầy đàn UAV ({swarm.count} chiếc)</span>
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={swarm.enabled}
+                  onClick={() => onChangeSwarm({ enabled: !swarm.enabled })}
+                  className={`px-2.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer ${
+                    swarm.enabled
+                      ? 'bg-rose-500/25 text-rose-200 border border-rose-500/60'
+                      : 'bg-slate-800 text-slate-400 border border-slate-700'
+                  }`}
+                >
+                  {swarm.enabled ? 'BẬT' : 'TẮT'}
+                </button>
+              </div>
+
+              {swarm.enabled && (
+                <div className="rounded-md border border-amber-500/30 bg-slate-950/75 p-2.5 space-y-2.5">
+                  <SliderField
+                    label="Số lượng UAV bầy đàn"
+                    valueText={`${swarm.count} chiếc`}
+                    min={4}
+                    max={12}
+                    step={1}
+                    value={swarm.count}
+                    accent="amber"
+                    onChange={(v) => onChangeSwarm({ count: v })}
+                  />
+
+                  <div className="grid grid-cols-3 gap-1 p-1 rounded bg-slate-900/90 border border-slate-800">
+                    {(
+                      [
+                        { id: 'converging_wave', label: 'Vây ép 360°' },
+                        { id: 'pincer_flank', label: 'Gọng kìm' },
+                        { id: 'saturated_corridor', label: 'Mũi tên' },
+                      ] as { id: SwarmFormation; label: string }[]
+                    ).map((fm) => (
+                      <button
+                        key={fm.id}
+                        type="button"
+                        onClick={() => onChangeSwarm({ formation: fm.id })}
+                        className={`py-1 px-1 rounded text-[10px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                          swarm.formation === fm.id
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50'
+                            : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                        }`}
+                      >
+                        {fm.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {rfJammer.antennaType === 'directional' && (
+                    <div className="space-y-1">
+                      <div className="text-[10.5px] font-medium text-slate-300">
+                        Chiến thuật bám chùm Gun định hướng
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 p-1 rounded bg-slate-900/90 border border-slate-800">
+                        {(
+                          [
+                            { id: 'priority_threat', label: 'Ưu tiên gần nhất' },
+                            { id: 'time_share_slew', label: 'Quét chuyển kênh' },
+                          ] as { id: SwarmJammerPolicy; label: string }[]
+                        ).map((pol) => (
+                          <button
+                            key={pol.id}
+                            type="button"
+                            onClick={() => onChangeSwarm({ jammerSwarmPolicy: pol.id })}
+                            className={`py-1 px-1 rounded text-[10px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                              swarm.jammerSwarmPolicy === pol.id
+                                ? 'bg-amber-500/20 text-amber-200 border border-amber-500/50'
+                                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                            }`}
+                          >
+                            {pol.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {telemetry && (
+                    <div className="pt-1.5 border-t border-slate-800/90 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                        <span className="text-slate-300">
+                          VÔ HIỆU:{' '}
+                          <strong className="text-emerald-300">
+                            {telemetry.swarm.suppressedCount}/{telemetry.swarm.totalCount}
+                          </strong>
+                        </span>
+                        <span className="text-slate-300">
+                          LỌT LƯỚI:{' '}
+                          <strong
+                            className={
+                              telemetry.swarm.unsuppressedThreatCount > 0
+                                ? 'text-rose-400'
+                                : 'text-emerald-300'
+                            }
+                          >
+                            {telemetry.swarm.unsuppressedThreatCount}
+                          </strong>
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-1 font-mono text-[9.5px] tabular-nums">
+                        {telemetry.swarm.targets.map((tgt) => {
+                          const fs = tgt.failSafeState;
+                          const badgeCls =
+                            fs === 'TAKEOVER_CONTROL'
+                              ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
+                              : fs === 'SPOOFED_REDIRECT' || fs === 'SPOOFED_PUSHBACK'
+                                ? 'border-purple-500/50 bg-purple-500/15 text-purple-200'
+                                : fs === 'FORCED_LANDING'
+                                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                                  : fs === 'RTH' || fs === 'ATTI'
+                                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                                    : 'border-rose-500/35 bg-rose-950/25 text-rose-300';
+                          const fsShort =
+                            fs === 'TAKEOVER_CONTROL'
+                              ? 'TKO'
+                              : fs === 'SPOOFED_REDIRECT' || fs === 'SPOOFED_PUSHBACK'
+                                ? 'SPF'
+                                : fs === 'FORCED_LANDING'
+                                  ? 'LND'
+                                  : fs === 'RTH'
+                                    ? 'RTH'
+                                    : fs === 'ATTI'
+                                      ? 'ATTI'
+                                      : 'BAY';
+                          return (
+                            <div
+                              key={tgt.id}
+                              className={`flex items-center justify-between px-1.5 py-0.5 rounded border ${badgeCls}`}
+                            >
+                              <span>{tgt.id.replace('SWM-', '#')}</span>
+                              <strong>{fsShort}</strong>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
             {/* Reset UAV Trajectory Action */}
             <div className="pt-2 border-t border-slate-800">

@@ -1161,6 +1161,86 @@ export function buildUAVModel(): UAVModelRig {
   };
 }
 
+export interface SwarmFollowerUAVRig {
+  group: THREE.Group;
+  rotors: THREE.Mesh[];
+  beaconMat: THREE.MeshStandardMaterial;
+}
+
+export function buildSwarmFollowerUAVModel(): SwarmFollowerUAVRig {
+  const group = new THREE.Group();
+
+  const matCarbon = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.38,
+    metalness: 0.72,
+  });
+  const matShell = new THREE.MeshStandardMaterial({
+    color: 0xdbe4ee,
+    roughness: 0.32,
+    metalness: 0.25,
+  });
+  const matRotor = new THREE.MeshStandardMaterial({
+    color: 0x94a3b8,
+    roughness: 0.22,
+    metalness: 0.6,
+    transparent: true,
+    opacity: 0.7,
+    side: THREE.DoubleSide,
+  });
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: 0xf43f5e,
+    emissive: 0xe11d48,
+    emissiveIntensity: 1.5,
+    roughness: 0.2,
+    metalness: 0.1,
+  });
+
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.3, 1.04), matShell);
+  group.add(body);
+
+  const noseVisor = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 10), matCarbon);
+  noseVisor.position.set(0, -0.18, -0.25);
+  group.add(noseVisor);
+
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.19, 10, 10), beaconMat);
+  beacon.position.set(0, 0.24, 0);
+  group.add(beacon);
+
+  const rotors: THREE.Mesh[] = [];
+  const armGeo = new THREE.BoxGeometry(1.36, 0.08, 0.12);
+  const motorGeo = new THREE.CylinderGeometry(0.1, 0.12, 0.18, 8);
+  const bladeGeo = new THREE.BoxGeometry(0.92, 0.024, 0.09);
+  const ringGeo = new THREE.RingGeometry(0.4, 0.47, 16);
+
+  const armAngles = [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4];
+  for (const angle of armAngles) {
+    const dx = Math.cos(angle) * 1.02;
+    const dz = Math.sin(angle) * 1.02;
+
+    const arm = new THREE.Mesh(armGeo, matCarbon);
+    arm.position.set(dx * 0.5, 0.02, dz * 0.5);
+    arm.rotation.y = -angle;
+    group.add(arm);
+
+    const motor = new THREE.Mesh(motorGeo, matCarbon);
+    motor.position.set(dx, 0.08, dz);
+    group.add(motor);
+
+    const blade = new THREE.Mesh(bladeGeo, matRotor);
+    blade.position.set(dx, 0.2, dz);
+    group.add(blade);
+    rotors.push(blade);
+
+    const ring = new THREE.Mesh(ringGeo, matRotor);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(dx, 0.2, dz);
+    group.add(ring);
+  }
+
+  return { group, rotors, beaconMat };
+}
+
 export interface BirdModelRig {
   group: THREE.Group;
   leftWing: THREE.Group;

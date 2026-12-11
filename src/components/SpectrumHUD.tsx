@@ -21,6 +21,7 @@ import type {
   SensorFusionParams,
   SimulationTelemetry,
   SubsystemId,
+  SwarmConfig,
 } from '../types/cuas';
 import { CARDINAL_DIRECTION_META } from '../utils/physics';
 
@@ -31,6 +32,7 @@ interface SpectrumHUDProps {
   eoIr: EOIRCameraParams;
   rfJammer: RFJammerParams;
   sensorFusion: SensorFusionParams;
+  swarm: SwarmConfig;
   telemetry: SimulationTelemetry | null;
 }
 
@@ -85,6 +87,7 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
   eoIr,
   rfJammer,
   sensorFusion,
+  swarm,
   telemetry,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -97,6 +100,7 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
     eoIr,
     rfJammer,
     sensorFusion,
+    swarm,
     telemetry,
   });
 
@@ -112,9 +116,10 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
       eoIr,
       rfJammer,
       sensorFusion,
+      swarm,
       telemetry,
     };
-  }, [subsystem, rfSensor, aesaRadar, eoIr, rfJammer, sensorFusion, telemetry]);
+  }, [subsystem, rfSensor, aesaRadar, eoIr, rfJammer, sensorFusion, swarm, telemetry]);
 
   useEffect(() => {
     let rafId = 0;
@@ -220,17 +225,22 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
 
         <div className="flex items-center gap-1.5 shrink-0">
           <span className="font-mono text-[10px] tabular-nums text-slate-400 whitespace-nowrap">
-            {subsystem === 'rf-sensor' && `${rfSensor.scanBandMHz} MHz`}
+            {subsystem === 'rf-sensor' &&
+              (swarm.enabled && telemetry
+                ? `${rfSensor.scanBandMHz} MHz · RID ${telemetry.swarm.remoteIdDecodedCount}/${telemetry.swarm.totalCount}`
+                : `${rfSensor.scanBandMHz} MHz`)}
             {subsystem === 'aesa-radar' &&
-              `${aesaRadar.band}-Band · ${
-                aesaRadar.arrayConfig === 'rotating-360'
-                  ? `QUAY ${aesaRadar.rotationRpm}RPM`
-                  : aesaRadar.arrayConfig === 'tri-360'
-                    ? '3×120°'
-                    : aesaRadar.arrayConfig === 'quad-360'
-                      ? '4×90°'
-                      : '1×120°'
-              }`}
+              (swarm.enabled && telemetry
+                ? `${aesaRadar.band}-Band · BẦY ${telemetry.swarm.lockedCount}/${telemetry.swarm.radarMaxChannels} KÊNH`
+                : `${aesaRadar.band}-Band · ${
+                    aesaRadar.arrayConfig === 'rotating-360'
+                      ? `QUAY ${aesaRadar.rotationRpm}RPM`
+                      : aesaRadar.arrayConfig === 'tri-360'
+                        ? '3×120°'
+                        : aesaRadar.arrayConfig === 'quad-360'
+                          ? '4×90°'
+                          : '1×120°'
+                  }`)}
             {subsystem === 'eo-ir' &&
               `${eoIr.opticalZoom}x · FOV ${telemetry ? telemetry.eoIr.horizontalFovDeg.toFixed(1) : '12.0'}°`}
             {subsystem === 'sensor-fusion' &&
@@ -238,13 +248,17 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
                 sensorFusion.slewToCueEnabled ? 'SLEW ON' : 'SLEW OFF'
               }`}
             {subsystem === 'rf-jammer' &&
-              (rfJammer.txEnabled
-                ? rfJammer.countermeasureMode === 'gnss_spoofing'
-                  ? `L1 +${rfJammer.spoofPowerAdvantageDb} dB`
-                  : rfJammer.countermeasureMode === 'takeover'
-                    ? `${Math.round(telemetry?.rfJammer.takeoverProgressPct ?? 0)}%`
-                    : `TX ${rfJammer.txPowerW}W`
-                : 'TX STANDBY')}
+              (swarm.enabled && telemetry
+                ? rfJammer.txEnabled
+                  ? `BẦY ${telemetry.swarm.suppressedCount}/${telemetry.swarm.totalCount} CHẾ ÁP`
+                  : `BẦY ${swarm.count} UAV · STANDBY`
+                : rfJammer.txEnabled
+                  ? rfJammer.countermeasureMode === 'gnss_spoofing'
+                    ? `L1 +${rfJammer.spoofPowerAdvantageDb} dB`
+                    : rfJammer.countermeasureMode === 'takeover'
+                      ? `${Math.round(telemetry?.rfJammer.takeoverProgressPct ?? 0)}%`
+                      : `TX ${rfJammer.txPowerW}W`
+                  : 'TX STANDBY')}
           </span>
           <button
             type="button"
@@ -290,13 +304,42 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
                 </span>
               </div>
               <span className={`font-semibold text-[11px] whitespace-nowrap ${rfStatus.colorClass}`}>
-                {rfStatus.text}
+                {telemetry?.swarm.enabled
+                  ? telemetry.rfSensor.status === 'RF_SILENT'
+                    ? rfStatus.text
+                    : `BẦY ${telemetry.swarm.rfDetectedCount}/${telemetry.swarm.totalCount} RF`
+                  : rfStatus.text}
               </span>
             </div>
 
             {rfSensor.remoteIdEnabled && telemetry && (
               <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/90 font-mono text-[10px] tabular-nums">
-                {telemetry.rfSensor.remoteId.status === 'DECODED' ? (
+                {telemetry.swarm.enabled ? (
+                  telemetry.swarm.remoteIdDecodedCount > 0 ? (
+                    <>
+                      <span className="text-emerald-300 font-semibold truncate">
+                        RID BẦY ĐÀN: ĐÃ GIẢI MÃ {telemetry.swarm.remoteIdDecodedCount}/{telemetry.swarm.totalCount} UAV
+                      </span>
+                      <span className="text-slate-300 whitespace-nowrap shrink-0">
+                        {telemetry.rfSensor.remoteId.protocolLabel.split(' ')[0]} ·{' '}
+                        <strong className="text-emerald-300">MULTI-LINK</strong>
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-slate-400 truncate">
+                        Remote ID Bầy đàn ({telemetry.rfSensor.remoteId.protocolLabel})
+                      </span>
+                      <span className="font-semibold text-amber-400 whitespace-nowrap shrink-0">
+                        {telemetry.rfSensor.status === 'RF_SILENT'
+                          ? 'MÙ RF (BAY TỰ HÀNH)'
+                          : telemetry.rfSensor.remoteId.status === 'BAND_MISMATCH'
+                            ? 'LỆCH BĂNG TẦN'
+                            : 'CHỜ GÓI TIN RID'}
+                      </span>
+                    </>
+                  )
+                ) : telemetry.rfSensor.remoteId.status === 'DECODED' ? (
                   <>
                     <span className="text-emerald-300 font-semibold truncate">
                       RID: {telemetry.rfSensor.remoteId.uasId}
@@ -570,9 +613,12 @@ function renderRFSpectrum(
   const isAutonomousSilent =
     params.uavFlightMode === 'autonomous_silent' || Boolean(telem?.rfSensor.autonomousSilent);
   const rxPower = telem ? telem.rfSensor.rxPowerDbm : -95;
-  const detected = !isAutonomousSilent && telem?.rfSensor.status === 'DETECTED';
+  const swarmActive = Boolean(telem?.swarm.enabled);
+  const swarmDecodedCount = telem?.swarm.remoteIdDecodedCount ?? 0;
+  const swarmRfCount = telem?.swarm.rfDetectedCount ?? 0;
+  const detected = !isAutonomousSilent && (swarmActive ? swarmRfCount > 0 : telem?.rfSensor.status === 'DETECTED');
   const rid = telem?.rfSensor.remoteId;
-  const ridDecoded = !isAutonomousSilent && rid?.status === 'DECODED';
+  const ridDecoded = !isAutonomousSilent && (swarmActive ? swarmDecodedCount > 0 : rid?.status === 'DECODED');
   const ridBandOk =
     !isAutonomousSilent && rid && rid.status !== 'BAND_MISMATCH' && rid.status !== 'DISABLED';
   const noiseFloorDb = isAutonomousSilent ? -114.5 : -112;
@@ -611,14 +657,30 @@ function renderRFSpectrum(
         db = Math.max(db, rcDb);
       }
 
-      // Remote ID broadcast beacon spike (narrowband packet burst)
+      // Remote ID broadcast beacon spike(s) (narrowband packet burst for single UAV or swarm)
       if (params.remoteIdEnabled && ridBandOk) {
-        const dRid = Math.abs(u - ridCenterNorm);
-        if (dRid < 0.036) {
-          const ridShape = Math.exp(-Math.pow(dRid / 0.012, 2));
-          const ridPeak = rxPower - 1.5;
-          const ridDb = noiseFloorDb + Math.max(0, ridPeak - noiseFloorDb) * ridShape * ridBurstPulse;
-          db = Math.max(db, ridDb);
+        if (swarmActive && telem && telem.swarm.targets.length > 0) {
+          for (let k = 0; k < telem.swarm.targets.length; k++) {
+            const tgt = telem.swarm.targets[k];
+            if (tgt.rfStatus !== 'DETECTED') continue;
+            const uPos = ridCenterNorm + ((k - (telem.swarm.targets.length - 1) / 2) * 0.022);
+            const dRid = Math.abs(u - uPos);
+            if (dRid < 0.028) {
+              const ridShape = Math.exp(-Math.pow(dRid / 0.009, 2));
+              const pulse = 0.68 + 0.32 * Math.abs(Math.sin(t * (2.2 + k * 0.35) * Math.PI + k));
+              const ridPeak = tgt.rfRxPowerDbm - 1.5;
+              const ridDb = noiseFloorDb + Math.max(0, ridPeak - noiseFloorDb) * ridShape * pulse;
+              db = Math.max(db, ridDb);
+            }
+          }
+        } else {
+          const dRid = Math.abs(u - ridCenterNorm);
+          if (dRid < 0.036) {
+            const ridShape = Math.exp(-Math.pow(dRid / 0.012, 2));
+            const ridPeak = rxPower - 1.5;
+            const ridDb = noiseFloorDb + Math.max(0, ridPeak - noiseFloorDb) * ridShape * ridBurstPulse;
+            db = Math.max(db, ridDb);
+          }
         }
       }
     }
@@ -689,7 +751,40 @@ function renderRFSpectrum(
 
   // Compact Decoded Remote ID Packet Telemetry Overlay (top-right inside spectrum plot)
   if (params.remoteIdEnabled && rid) {
-    if (ridDecoded) {
+    if (swarmActive && telem && ridDecoded) {
+      const firstDecoded = telem.swarm.targets.find((tgt) => tgt.remoteIdStatus === 'DECODED');
+      const boxW = 178;
+      const boxH = 44;
+      const boxX = w - padR - boxW - 3;
+      const boxY = padT + 2;
+      ctx.fillStyle = 'rgba(2, 16, 20, 0.88)';
+      ctx.fillRect(boxX, boxY, boxW, boxH);
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.72)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+      ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#34d399';
+      ctx.fillText(
+        `RID BẦY ĐÀN: ${swarmDecodedCount}/${telem.swarm.totalCount} UAV`,
+        boxX + 5,
+        boxY + 11
+      );
+
+      ctx.font = '8.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillText(
+        `RF DF: ${swarmRfCount}/${telem.swarm.totalCount} · MULTI-PILOT`,
+        boxX + 5,
+        boxY + 24
+      );
+      ctx.fillStyle = '#a7f3d0';
+      ctx.fillText(
+        firstDecoded ? `${firstDecoded.id}: ${firstDecoded.remoteIdUasId}` : 'REMOTE ID OK',
+        boxX + 5,
+        boxY + 36
+      );
+    } else if (ridDecoded) {
       const boxW = 166;
       const boxH = 44;
       const boxX = w - padR - boxW - 3;
@@ -836,7 +931,44 @@ function renderAESARadarScope(
     }
   }
 
-  if (telem) {
+  if (telem && telem.swarm.enabled && telem.swarm.targets.length > 0) {
+    ctx.font = '8px "JetBrains Mono", monospace';
+    for (const tgt of telem.swarm.targets) {
+      const rNorm = Math.min(0.96, tgt.distanceM / maxR);
+      const tRad = ((tgt.azimuthDeg - 90) * Math.PI) / 180;
+      const tx = cx + Math.cos(tRad) * radius * rNorm;
+      const ty = cy + Math.sin(tRad) * radius * rNorm;
+
+      if (tgt.radarChannelState === 'LOCKED') {
+        ctx.strokeStyle = '#ef4444';
+        ctx.fillStyle = '#ef4444';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeRect(tx - 5, ty - 5, 10, 10);
+        if (tgt.radarChannelSlot !== null) {
+          ctx.fillStyle = '#fecaca';
+          ctx.fillText(`C${tgt.radarChannelSlot}`, tx + 6, ty - 2);
+        }
+      } else if (tgt.radarChannelState === 'SATURATED_QUEUE') {
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty - 4.5);
+        ctx.lineTo(tx + 4, ty + 3.5);
+        ctx.lineTo(tx - 4, ty + 3.5);
+        ctx.closePath();
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 2.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+  } else if (telem) {
     const uavNorm = Math.min(0.96, telem.aesaRadar.uavDistanceM / maxR);
     const uRad = ((telem.aesaRadar.uavAzimuthDeg - 90) * Math.PI) / 180;
     const ux = cx + Math.cos(uRad) * radius * uavNorm;
@@ -879,6 +1011,18 @@ function renderAESARadarScope(
   ctx.fillStyle = '#94a3b8';
   ctx.fillText('Micro-Doppler (HERM)', rx0, 12);
 
+  if (telem?.swarm.enabled) {
+    const saturated = telem.swarm.queuedOverflowCount > 0;
+    const badgeText = saturated
+      ? `KÊNH ${telem.swarm.lockedCount}/${telem.swarm.radarMaxChannels} · CHỜ +${telem.swarm.queuedOverflowCount}`
+      : `KÊNH ${telem.swarm.lockedCount}/${telem.swarm.radarMaxChannels}`;
+    ctx.fillStyle = saturated ? 'rgba(245, 158, 11, 0.2)' : 'rgba(16, 185, 129, 0.16)';
+    const bw = Math.min(rw, ctx.measureText(badgeText).width + 10);
+    ctx.fillRect(w - bw - 8, 3, bw, 13);
+    ctx.fillStyle = saturated ? '#fbbf24' : '#34d399';
+    ctx.fillText(badgeText, w - bw - 3, 12);
+  }
+
   ctx.strokeStyle = 'rgba(51, 65, 85, 0.45)';
   ctx.beginPath();
   ctx.moveTo(rx0, ry0 + rh);
@@ -887,7 +1031,9 @@ function renderAESARadarScope(
   ctx.lineTo(rx0 + rw / 2, ry0 + rh);
   ctx.stroke();
 
-  const isTracked = telem?.aesaRadar.status === 'TRACKING';
+  const isTracked = telem?.swarm.enabled
+    ? telem.swarm.lockedCount > 0
+    : telem?.aesaRadar.status === 'TRACKING';
   const sharpness = params.band === 'Ku' ? 0.011 : params.band === 'X' ? 0.017 : 0.026;
 
   ctx.beginPath();
@@ -1454,6 +1600,29 @@ function renderJammerSpectrum(
         : 'rgba(245, 158, 11, 0.2)';
     ctx.fill();
   }
+
+  if (telem?.swarm.enabled) {
+    drawSwarmCanvasBadge(ctx, w, telem);
+  }
+}
+
+function drawSwarmCanvasBadge(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  telem: SimulationTelemetry
+) {
+  const { suppressedCount, totalCount, unsuppressedThreatCount } = telem.swarm;
+  const label =
+    unsuppressedThreatCount > 0
+      ? `BẦY ${suppressedCount}/${totalCount} CHẾ ÁP · CÒN ${unsuppressedThreatCount}`
+      : `BẦY ${suppressedCount}/${totalCount} ĐÃ VÔ HIỆU`;
+  ctx.font = '9px "JetBrains Mono", monospace';
+  const bw = ctx.measureText(label).width + 12;
+  ctx.fillStyle =
+    unsuppressedThreatCount > 0 ? 'rgba(245, 158, 11, 0.2)' : 'rgba(16, 185, 129, 0.2)';
+  ctx.fillRect(w - bw - 8, 3, bw, 13);
+  ctx.fillStyle = unsuppressedThreatCount > 0 ? '#fbbf24' : '#34d399';
+  ctx.fillText(label, w - bw - 2, 12);
 }
 
 /* ============================================================================
@@ -1558,6 +1727,10 @@ function renderGNSSSpoofingMonitor(
   ctx.fillText('-- Vệ tinh thật', padL + 4, padT + plotH - 6);
   ctx.fillStyle = '#c084fc';
   ctx.fillText('— Tín hiệu giả mạo', padL + 108, padT + plotH - 6);
+
+  if (telem?.swarm.enabled) {
+    drawSwarmCanvasBadge(ctx, w, telem);
+  }
 }
 
 /* ============================================================================
@@ -1657,6 +1830,10 @@ function renderTakeoverMonitor(
         ? 'CMD: ÁP GIẢI VỀ VÙNG AN TOÀN (H)'
         : `CMD: LÁI THỦ CÔNG (${params.takeoverManualAzDeg}° / ${params.takeoverManualDistM}m / H=${params.takeoverManualAltM}m)`;
   ctx.fillText(cmdLabel, 12, h - 8);
+
+  if (telem?.swarm.enabled) {
+    drawSwarmCanvasBadge(ctx, w, telem);
+  }
 }
 
 /* ============================================================================

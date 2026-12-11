@@ -334,8 +334,18 @@ export class TacticalAudioEngine {
         this.playRadarSweepPing(false);
       }
 
-      // Crisp radar target echo return ping when sweep crosses tracked UAV bearing
-      if (telemetry.aesaRadar.status === 'TRACKING') {
+      // Crisp radar target echo return ping when sweep crosses tracked UAV bearing (single or swarm)
+      if (telemetry.swarm.enabled) {
+        const sweptLocked = telemetry.swarm.targets.some(
+          (tgt) =>
+            tgt.radarChannelState === 'LOCKED' &&
+            angularDiffDeg(scanAz, tgt.azimuthDeg) <= 18
+        );
+        if (sweptLocked && now - this.lastRadarEchoMs >= 800) {
+          this.lastRadarEchoMs = now;
+          this.playRadarSweepPing(true);
+        }
+      } else if (telemetry.aesaRadar.status === 'TRACKING') {
         const uavAz = telemetry.aesaRadar.uavAzimuthDeg;
         if (angularDiffDeg(scanAz, uavAz) <= 18 && now - this.lastRadarEchoMs >= 950) {
           this.lastRadarEchoMs = now;
@@ -348,8 +358,12 @@ export class TacticalAudioEngine {
     // 2. RF DETECTION & REMOTE ID CHIRP (RF Sensor & Sensor Fusion with RF active)
     const rfActiveInView = sub === 'rf-sensor' || (sub === 'sensor-fusion' && fusionParams.enableRF);
     if (rfActiveInView) {
-      const rfDetected = telemetry.rfSensor.status === 'DETECTED';
-      const ridDecoded = rfDetected && telemetry.rfSensor.remoteId.status === 'DECODED';
+      const rfDetected = telemetry.swarm.enabled
+        ? telemetry.swarm.rfDetectedCount > 0
+        : telemetry.rfSensor.status === 'DETECTED';
+      const ridDecoded = telemetry.swarm.enabled
+        ? telemetry.swarm.remoteIdDecodedCount > 0
+        : rfDetected && telemetry.rfSensor.remoteId.status === 'DECODED';
 
       const risingRf = rfDetected && !this.prevRfDetected;
       const risingRid = ridDecoded && !this.prevRidDecoded;
@@ -381,10 +395,15 @@ export class TacticalAudioEngine {
     const suppressionActive =
       sub === 'rf-jammer' &&
       jammerParams.txEnabled &&
-      telemetry.rfJammer.failSafeState !== 'NORMAL';
+      (telemetry.swarm.enabled
+        ? telemetry.swarm.suppressedCount > 0
+        : telemetry.rfJammer.failSafeState !== 'NORMAL');
 
     const targetLockActive =
-      (sub === 'aesa-radar' && telemetry.aesaRadar.status === 'TRACKING') ||
+      (sub === 'aesa-radar' &&
+        (telemetry.swarm.enabled
+          ? telemetry.swarm.lockedCount > 0
+          : telemetry.aesaRadar.status === 'TRACKING')) ||
       (sub === 'eo-ir' && telemetry.eoIr.status === 'IDENTIFIED') ||
       (sub === 'sensor-fusion' &&
         (telemetry.sensorFusion.phase === 'FUSED_CONFIRMED' ||
