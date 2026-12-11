@@ -54,9 +54,13 @@ export function useTacticalRecorder(
     const timeLabel = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 
     const isAutonomousSilent = telemetry.rfSensor.autonomousSilent;
-    const rawJs = telemetry.rfJammer.jsRatioDb;
+    const useGnssJs =
+      rfJammer.countermeasureMode === 'jamming' &&
+      rfJammer.bandGNSS &&
+      (isAutonomousSilent || (!rfJammer.bandRC24 && !rfJammer.bandRC58));
+    const rawJs = useGnssJs ? telemetry.rfJammer.gnssJsRatioDb : telemetry.rfJammer.jsRatioDb;
     const plottedJs =
-      rfJammer.txEnabled && !isAutonomousSilent
+      rfJammer.txEnabled && (!isAutonomousSilent || useGnssJs)
         ? Number(Math.max(-30, Math.min(55, rawJs)).toFixed(1))
         : null;
 
@@ -80,7 +84,15 @@ export function useTacticalRecorder(
       const merged = [...prev, nextSample];
       return merged.length > MAX_SAMPLES ? merged.slice(merged.length - MAX_SAMPLES) : merged;
     });
-  }, [telemetry, rfJammer.txEnabled, pausedSamples]);
+  }, [
+    telemetry,
+    rfJammer.txEnabled,
+    rfJammer.countermeasureMode,
+    rfJammer.bandGNSS,
+    rfJammer.bandRC24,
+    rfJammer.bandRC58,
+    pausedSamples,
+  ]);
 
   // Edge-triggered detection & suppression event logging
   useEffect(() => {
@@ -103,9 +115,18 @@ export function useTacticalRecorder(
     };
 
     const snrDb = Number(telemetry.aesaRadar.snrDb.toFixed(1));
+    const useGnssJsEvent =
+      rfJammer.countermeasureMode === 'jamming' &&
+      rfJammer.bandGNSS &&
+      (telemetry.rfSensor.autonomousSilent || (!rfJammer.bandRC24 && !rfJammer.bandRC58));
     const jsDb =
-      rfJammer.txEnabled && !telemetry.rfSensor.autonomousSilent
-        ? Number(telemetry.rfJammer.jsRatioDb.toFixed(1))
+      rfJammer.txEnabled && (!telemetry.rfSensor.autonomousSilent || useGnssJsEvent)
+        ? Number(
+            (useGnssJsEvent
+              ? telemetry.rfJammer.gnssJsRatioDb
+              : telemetry.rfJammer.jsRatioDb
+            ).toFixed(1)
+          )
         : null;
     const distM = Math.round(telemetry.aesaRadar.uavDistanceM);
     const azDeg = Math.round(telemetry.aesaRadar.uavAzimuthDeg);

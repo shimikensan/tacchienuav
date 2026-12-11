@@ -756,6 +756,7 @@ const JAMMING_JS_THRESHOLD_DB = 3.0;
 // Realistic C-UAS electronic warfare margin loss: FHSS/OFDM spread-spectrum processing gain (~16 dB)
 // + polarization mismatch & RF feeder/insertion losses (~6 dB)
 const JAMMER_SPREAD_SPECTRUM_LOSS_DB = 22.0;
+const GNSS_EFFECTIVE_FLOOR_DBM = -57.5; // -130 dBm GPS L1 satellite signal + ~72.5 dB DSSS C/A + multi-constellation tracking margin
 const SPOOF_THRESHOLD_DB = 2.0;
 const SPOOF_REF_RANGE_M = 360;
 const SPOOF_PATH_LOSS_DIVISOR = 26;
@@ -768,15 +769,41 @@ export function getRFJammerMetrics(params: RFJammerParams) {
 
   let effectiveRangeM = 750;
   if (params.countermeasureMode === 'jamming') {
+    const hasRC = params.bandRC24 || params.bandRC58;
+    const hasGNSS = params.bandGNSS;
+    const dualBandBonusDb = params.bandRC24 && params.bandRC58 ? 2.5 : 0;
+
     const advantageDb =
       jammerPowerDbm +
       antennaPeakGainDbi +
-      waveformGainDb -
+      waveformGainDb +
+      dualBandBonusDb -
       JAMMER_SPREAD_SPECTRUM_LOSS_DB -
       pilotEirpDbm -
       JAMMING_JS_THRESHOLD_DB;
-    const rawRangeM = params.pilotDistanceM * Math.pow(10, advantageDb / 20);
-    effectiveRangeM = Math.max(120, Math.min(6500, rawRangeM));
+    const rcRangeM = Math.max(120, Math.min(6500, params.pilotDistanceM * Math.pow(10, advantageDb / 20)));
+
+    const gnssWaveformPenaltyDb =
+      params.waveform === 'barrage' ? 0 : params.waveform === 'sweeping' ? -2.0 : -1.5;
+    const gnssBudgetDb =
+      jammerPowerDbm +
+      antennaPeakGainDbi +
+      gnssWaveformPenaltyDb -
+      6.5 -
+      36.39 -
+      GNSS_EFFECTIVE_FLOOR_DBM -
+      JAMMING_JS_THRESHOLD_DB;
+    const gnssRangeM = Math.max(160, Math.min(4500, Math.pow(10, gnssBudgetDb / 20)));
+
+    if (hasRC && hasGNSS) {
+      effectiveRangeM = Math.max(rcRangeM, gnssRangeM);
+    } else if (hasRC) {
+      effectiveRangeM = rcRangeM;
+    } else if (hasGNSS) {
+      effectiveRangeM = gnssRangeM;
+    } else {
+      effectiveRangeM = 120;
+    }
   } else if (params.countermeasureMode === 'gnss_spoofing') {
     // GNSS Spoofing range synchronized with spoofMarginDb >= SPOOF_THRESHOLD_DB
     const spoofAntOffsetDb = params.antennaType === 'directional' ? 0 : -6;
@@ -844,19 +871,22 @@ export function computeRFJammerPhysics(
       const t = aimErrorDeg / beamHalfAngleDeg;
       effectiveJammerGainDbi = metrics.antennaPeakGainDbi - 3 * t * t;
     } else {
-      effectiveJammerGainDbi = -10;
+      effectiveJammerGainDbi = -22;
     }
   }
 
   const fsplJammerUav = 40.23 + 20 * Math.log10(jammerToUavDistanceM);
   const fsplPilotUav = 40.23 + 20 * Math.log10(pilotToUavDistanceM);
+  const fsplGnssUav = 36.39 + 20 * Math.log10(jammerToUavDistanceM);
   const nlosPenaltyDb = isNLOS ? 18 : 0;
 
+  const dualBandBonusDb = params.bandRC24 && params.bandRC58 ? 2.5 : 0;
   const pilotSignalAtUavDbm = isAutonomousSilent ? -140 : metrics.pilotEirpDbm - fsplPilotUav;
   const jammerPowerAtUavDbm = params.txEnabled
     ? metrics.jammerPowerDbm +
       effectiveJammerGainDbi +
-      metrics.waveformGainDb -
+      metrics.waveformGainDb +
+      dualBandBonusDb -
       JAMMER_SPREAD_SPECTRUM_LOSS_DB -
       fsplJammerUav -
       nlosPenaltyDb
@@ -864,6 +894,21 @@ export function computeRFJammerPhysics(
 
   const jsRatioDb =
     params.txEnabled && !isAutonomousSilent ? jammerPowerAtUavDbm - pilotSignalAtUavDbm : -99;
+
+  // Dedicated GNSS L1 (1.575 GHz) link budget against satellite signals (-130 dBm + tracking margin)
+  const gnssWaveformPenaltyDb =
+    params.waveform === 'barrage' ? 0 : params.waveform === 'sweeping' ? -2.0 : -1.5;
+  const gnssJamPowerAtUavDbm = params.txEnabled
+    ? metrics.jammerPowerDbm +
+      effectiveJammerGainDbi +
+      gnssWaveformPenaltyDb -
+      6.5 -
+      fsplGnssUav -
+      nlosPenaltyDb
+    : -140;
+  const gnssJsRatioDb = params.txEnabled
+    ? gnssJamPowerAtUavDbm - GNSS_EFFECTIVE_FLOOR_DBM
+    : -99;
 
   // Safe Zone coordinates in local meters
   const safeZoneRelMeters = azimuthToXZ(params.safeZoneAzimuthDeg, params.safeZoneDistanceM);
@@ -905,35 +950,38 @@ export function computeRFJammerPhysics(
   }
 
   let isJammingEffective = false;
+  let rcEffective = false;
+  let gnssEffective = false;
   let failSafeState: UAVFailSafeState = 'NORMAL';
 
   if (params.countermeasureMode === 'jamming') {
     const hasRC = !isAutonomousSilent && (params.bandRC24 || params.bandRC58);
     const hasGNSS = params.bandGNSS;
-    if (isAutonomousSilent) {
-      // Autonomous UAV ignores RC-band jamming; only GNSS L1/L2 denial degrades its waypoint navigation
-      isJammingEffective =
-        params.txEnabled && hasGNSS && !isNLOS && jammerToUavDistanceM <= metrics.effectiveRangeM;
-      if (isJammingEffective) {
-        failSafeState = 'ATTI';
-      }
-    } else {
-      isJammingEffective =
-        params.txEnabled && (hasRC || hasGNSS) && jsRatioDb >= JAMMING_JS_THRESHOLD_DB;
-      if (isJammingEffective) {
-        if (hasRC && hasGNSS) failSafeState = 'FORCED_LANDING';
-        else if (hasRC) failSafeState = 'RTH';
-        else if (hasGNSS) failSafeState = 'ATTI';
-      }
+
+    rcEffective = params.txEnabled && hasRC && jsRatioDb >= JAMMING_JS_THRESHOLD_DB;
+    gnssEffective =
+      params.txEnabled && hasGNSS && isAimedAtUav && gnssJsRatioDb >= JAMMING_JS_THRESHOLD_DB;
+
+    if (rcEffective && gnssEffective) {
+      isJammingEffective = true;
+      failSafeState = 'FORCED_LANDING';
+    } else if (rcEffective) {
+      isJammingEffective = true;
+      failSafeState = 'RTH';
+    } else if (gnssEffective) {
+      isJammingEffective = true;
+      failSafeState = 'ATTI';
     }
   } else if (params.countermeasureMode === 'gnss_spoofing') {
+    gnssEffective = spoofLocked;
     isJammingEffective = spoofLocked;
     if (spoofLocked) {
       failSafeState =
         params.spoofScenario === 'safe_zone' ? 'SPOOFED_REDIRECT' : 'SPOOFED_PUSHBACK';
     }
   } else if (params.countermeasureMode === 'takeover') {
-    isJammingEffective = inTakeoverRange && takeoverProgressPct >= 100;
+    rcEffective = inTakeoverRange && takeoverProgressPct >= 100;
+    isJammingEffective = rcEffective;
     if (isJammingEffective) {
       failSafeState = 'TAKEOVER_CONTROL';
     }
@@ -950,6 +998,9 @@ export function computeRFJammerPhysics(
     countermeasureMode: params.countermeasureMode,
     effectiveRangeM: metrics.effectiveRangeM,
     jsRatioDb,
+    gnssJsRatioDb,
+    rcEffective,
+    gnssEffective,
     jammerPowerAtUavDbm,
     pilotSignalAtUavDbm,
     jammerToUavDistanceM,

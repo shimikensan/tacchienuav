@@ -312,6 +312,9 @@ export interface RFJammerTelemetry {
   countermeasureMode: CountermeasureMode;
   effectiveRangeM: number;
   jsRatioDb: number;
+  gnssJsRatioDb: number;
+  rcEffective: boolean;
+  gnssEffective: boolean;
   jammerPowerAtUavDbm: number;
   pilotSignalAtUavDbm: number;
   jammerToUavDistanceM: number;

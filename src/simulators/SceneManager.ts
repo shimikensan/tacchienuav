@@ -2106,7 +2106,8 @@ export class SceneManager {
       if (fs === 'FORCED_LANDING') {
         this.jammerUavOverride = true;
         this.uavPosU.y = Math.max(0.35, this.uavPosU.y - dt * 1.6);
-        this.uavRig.group.rotation.z = Math.sin(this.elapsedSec * 8) * 0.08;
+        this.uavRig.group.rotation.z =
+          this.uavPosU.y <= 0.38 ? 0 : Math.sin(this.elapsedSec * 8) * 0.08;
       } else if (fs === 'RTH') {
         this.jammerUavOverride = true;
         const dx = this.pilotStationGroup.position.x - this.uavPosU.x;
@@ -2120,14 +2121,19 @@ export class SceneManager {
         } else {
           this.uavPosU.y = Math.max(1.2, this.uavPosU.y - dt * 1.0);
         }
+        this.uavRig.group.rotation.z *= Math.max(0, 1 - dt * 5);
+        this.uavRig.group.rotation.x *= Math.max(0, 1 - dt * 5);
       } else if (fs === 'ATTI') {
         this.jammerUavOverride = true;
         this.attiDriftSeed += dt;
-        const windX = 1.45 + Math.sin(this.attiDriftSeed * 1.7) * 0.9;
-        const windZ = 0.85 + Math.cos(this.attiDriftSeed * 1.3) * 0.95;
+        const radialDist = Math.hypot(this.uavPosU.x, this.uavPosU.z);
+        const gustScale = radialDist > 115 ? -0.45 : 1.0;
+        const windX = (1.45 + Math.sin(this.attiDriftSeed * 1.7) * 0.9) * gustScale;
+        const windZ = (0.85 + Math.cos(this.attiDriftSeed * 1.3) * 0.95) * gustScale;
         this.uavPosU.x += windX * dt;
         this.uavPosU.z += windZ * dt;
-        this.uavPosU.y = Math.max(2.0, this.uavPosU.y + Math.sin(this.attiDriftSeed * 2.4) * 0.65 * dt);
+        const targetAttiAltU = 5.5 + Math.sin(this.attiDriftSeed * 1.9) * 0.85;
+        this.uavPosU.y += (targetAttiAltU - this.uavPosU.y) * Math.min(1, dt * 1.8);
         this.uavRig.group.rotation.z = Math.sin(this.attiDriftSeed * 5) * 0.24;
         this.uavRig.group.rotation.x = Math.cos(this.attiDriftSeed * 4.2) * 0.2;
       } else if (fs === 'SPOOFED_REDIRECT') {
@@ -2197,10 +2203,12 @@ export class SceneManager {
         this.uavRig.group.rotation.z *= Math.max(0, 1 - dt * 6);
         this.uavRig.group.rotation.x *= Math.max(0, 1 - dt * 6);
       } else {
+        this.jammerUavOverride = false;
         this.uavRig.group.rotation.z *= Math.max(0, 1 - dt * 5);
         this.uavRig.group.rotation.x *= Math.max(0, 1 - dt * 5);
       }
     } else {
+      this.jammerUavOverride = false;
       const targetBank = cfg.eoIr.targetUavType === 'fixed_wing' ? 0.24 : 0;
       this.uavRig.group.rotation.z += (targetBank - this.uavRig.group.rotation.z) * Math.min(1, dt * 4);
       this.uavRig.group.rotation.x *= Math.max(0, 1 - dt * 5);
@@ -2670,7 +2678,8 @@ export class SceneManager {
           const fs = fJam.failSafeState;
           if (fs === 'FORCED_LANDING') {
             agent.posU.y = Math.max(0.35, agent.posU.y - dt * 1.7);
-            agent.rig.group.rotation.z = Math.sin(this.elapsedSec * 8 + k) * 0.08;
+            agent.rig.group.rotation.z =
+              agent.posU.y <= 0.38 ? 0 : Math.sin(this.elapsedSec * 8 + k) * 0.08;
           } else if (fs === 'RTH') {
             const dx = this.pilotStationGroup.position.x - agent.posU.x;
             const dz = this.pilotStationGroup.position.z - agent.posU.z;
@@ -2678,11 +2687,19 @@ export class SceneManager {
             if (d > 2.2) {
               agent.posU.x += (dx / d) * 2.5 * dt;
               agent.posU.z += (dz / d) * 2.5 * dt;
+              agent.posU.y += (5.8 + (k % 3) * 0.5 - agent.posU.y) * Math.min(1, dt * 1.5);
+            } else {
+              agent.posU.y = Math.max(1.2, agent.posU.y - dt * 1.0);
             }
+            agent.rig.group.rotation.z *= Math.max(0, 1 - dt * 5);
           } else if (fs === 'ATTI') {
             agent.driftSeed += dt;
-            agent.posU.x += (1.3 + Math.sin(agent.driftSeed * 1.8) * 0.8) * dt;
-            agent.posU.z += (0.7 + Math.cos(agent.driftSeed * 1.4) * 0.8) * dt;
+            const radialD = Math.hypot(agent.posU.x, agent.posU.z);
+            const gustScale = radialD > 115 ? -0.45 : 1.0;
+            agent.posU.x += (1.3 + Math.sin(agent.driftSeed * 1.8) * 0.8) * gustScale * dt;
+            agent.posU.z += (0.7 + Math.cos(agent.driftSeed * 1.4) * 0.8) * gustScale * dt;
+            const targetAttiY = 5.4 + (k % 3) * 0.45 + Math.sin(agent.driftSeed * 1.8 + k) * 0.65;
+            agent.posU.y += (targetAttiY - agent.posU.y) * Math.min(1, dt * 1.8);
             agent.rig.group.rotation.z = Math.sin(agent.driftSeed * 5) * 0.22;
           } else if (fs === 'SPOOFED_REDIRECT' || (fs === 'TAKEOVER_CONTROL' && cfg.rfJammer.takeoverCommand === 'escort_safe_zone')) {
             const dx = this.safeZonePadGroup.position.x - agent.posU.x;
@@ -2702,7 +2719,8 @@ export class SceneManager {
               agent.posU.z += dir.vecZ * 3.4 * dt;
             }
           }
-        } else if (cfg.subsystem !== 'rf-jammer' || !agent.jamOverride) {
+        } else {
+          agent.jamOverride = false;
           const target = getSwarmDroneTargetPosU(
             k + 1,
             swarmCount,

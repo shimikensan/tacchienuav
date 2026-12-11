@@ -622,7 +622,7 @@ export default function App() {
       return {
         tone: 'purple',
         title: 'CHẾ ÁP GNSS — CHẾ ĐỘ ATTI',
-        detail: `Mất định vị vệ tinh · UAV trôi dạt mất ổn định theo gió`,
+        detail: `Mất định vị vệ tinh (GNSS J/S +${telemetry.rfJammer.gnssJsRatioDb.toFixed(1)} dB) · UAV trôi dạt mất ổn định theo gió`,
       };
     }
     if (

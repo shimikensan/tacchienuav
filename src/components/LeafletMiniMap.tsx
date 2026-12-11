@@ -525,8 +525,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
           leadFill = '#c084fc';
           leadStroke = '#faf5ff';
         } else if (leadFs === 'FORCED_LANDING') {
-          leadFill = '#10b981';
-          leadStroke = '#ecfdf5';
+          leadStroke = '#10b981';
         } else if (leadFs === 'RTH' || leadFs === 'ATTI') {
           leadStroke = '#fbbf24';
         }
@@ -584,8 +583,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
             fillColor = '#c084fc';
             strokeColor = '#faf5ff';
           } else if (tgt.failSafeState === 'FORCED_LANDING') {
-            fillColor = '#10b981';
-            strokeColor = '#ecfdf5';
+            strokeColor = '#10b981';
           } else if (tgt.failSafeState === 'RTH' || tgt.failSafeState === 'ATTI') {
             strokeColor = '#fbbf24';
           }

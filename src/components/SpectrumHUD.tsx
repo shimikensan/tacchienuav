@@ -158,7 +158,15 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
           } else if (s.rfJammer.countermeasureMode === 'takeover') {
             renderTakeoverMonitor(ctx, w, h, t, s.rfJammer, s.telemetry);
           } else {
-            renderJammerSpectrum(ctx, w, h, t, s.rfJammer, s.telemetry);
+            renderJammerSpectrum(
+              ctx,
+              w,
+              h,
+              t,
+              s.rfJammer,
+              s.rfSensor.uavFlightMode === 'autonomous_silent',
+              s.telemetry
+            );
           }
           ctx.restore();
         }
@@ -496,20 +504,42 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-3 font-mono tabular-nums text-slate-300">
               {rfJammer.countermeasureMode === 'jamming' && (
-                <span>
-                  J/S:{' '}
-                  <strong
-                    className={
-                      telemetry && telemetry.rfJammer.jsRatioDb >= 3
-                        ? 'text-amber-300'
-                        : 'text-slate-300'
-                    }
-                  >
-                    {telemetry && rfJammer.txEnabled
-                      ? `${telemetry.rfJammer.jsRatioDb >= 0 ? '+' : ''}${telemetry.rfJammer.jsRatioDb.toFixed(1)} dB`
-                      : 'OFF'}
-                  </strong>
-                </span>
+                <>
+                  {(rfJammer.bandRC24 || rfJammer.bandRC58 || !rfJammer.bandGNSS) && (
+                    <span>
+                      RC J/S:{' '}
+                      <strong
+                        className={
+                          telemetry && telemetry.rfJammer.rcEffective
+                            ? 'text-amber-300'
+                            : 'text-slate-300'
+                        }
+                      >
+                        {telemetry && rfJammer.txEnabled
+                          ? telemetry.rfSensor.autonomousSilent
+                            ? 'NO RC'
+                            : `${telemetry.rfJammer.jsRatioDb >= 0 ? '+' : ''}${telemetry.rfJammer.jsRatioDb.toFixed(1)} dB`
+                          : 'OFF'}
+                      </strong>
+                    </span>
+                  )}
+                  {rfJammer.bandGNSS && (
+                    <span>
+                      GNSS J/S:{' '}
+                      <strong
+                        className={
+                          telemetry && telemetry.rfJammer.gnssEffective
+                            ? 'text-purple-300'
+                            : 'text-slate-300'
+                        }
+                      >
+                        {telemetry && rfJammer.txEnabled
+                          ? `${telemetry.rfJammer.gnssJsRatioDb >= 0 ? '+' : ''}${telemetry.rfJammer.gnssJsRatioDb.toFixed(1)} dB`
+                          : 'OFF'}
+                      </strong>
+                    </span>
+                  )}
+                </>
               )}
               {rfJammer.countermeasureMode === 'gnss_spoofing' && (
                 <span>
@@ -1481,6 +1511,7 @@ function renderJammerSpectrum(
   h: number,
   t: number,
   params: RFJammerParams,
+  isAutonomousSilent: boolean,
   telem: SimulationTelemetry | null
 ) {
   ctx.fillStyle = '#050a14';
@@ -1534,7 +1565,9 @@ function renderJammerSpectrum(
   }
   ctx.fillText('dBm', 6, padT + 8);
 
-  const uavSigPeaks = [1.575, 2.44 + Math.sin(t * 4) * 0.025, 5.79];
+  const uavSigPeaks = isAutonomousSilent
+    ? [1.575]
+    : [1.575, 2.44 + Math.sin(t * 4) * 0.025, 5.79];
   ctx.beginPath();
   const bins = 150;
   for (let i = 0; i <= bins; i++) {
@@ -1543,7 +1576,8 @@ function renderJammerSpectrum(
     for (const pk of uavSigPeaks) {
       const df = Math.abs(f - pk);
       if (df < 0.14) {
-        level = Math.max(level, 0.56 * Math.exp(-Math.pow(df / 0.035, 2)));
+        const peakAmp = pk < 1.8 ? 0.34 : 0.56;
+        level = Math.max(level, peakAmp * Math.exp(-Math.pow(df / 0.035, 2)));
       }
     }
     const x = freqToX(f);
