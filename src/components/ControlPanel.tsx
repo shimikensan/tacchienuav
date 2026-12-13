@@ -331,7 +331,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-medium text-slate-300">Môi trường truyền sóng</span>
                 <span className="font-mono tabular-nums text-[10px] text-slate-400">
-                  n = {telemetry?.rfSensor.pathLossExponent.toFixed(2) ?? '2.02'}
+                  n = {telemetry?.rfSensor.pathLossExponent.toFixed(2) ?? '2.15'}
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-1.5 p-1 rounded-md bg-slate-950/80 border border-slate-800">

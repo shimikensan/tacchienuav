@@ -138,7 +138,7 @@ function getTileUrl(layer: MapLayerType, z: number, x: number, y: number): strin
     return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
   }
   if (layer === 'street') {
-    return `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+    return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`;
   }
   return `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${z}/${y}/${x}`;
 }
@@ -1407,11 +1407,13 @@ export class SceneManager {
       z: rfRadiusU,
       duration: dur,
       ease: 'power2.out',
+      overwrite: 'auto',
     });
     gsap.to(this.rfDomeGroup.rotation, {
       y: cfg.rfSensor.antennaType === 'sector' ? -THREE.MathUtils.degToRad(cfg.rfSensor.sectorAzimuthDeg) : 0,
       duration: dur,
       ease: 'power2.out',
+      overwrite: 'auto',
     });
 
     // 4. Subsystem 2: AESA Radar 3D Dome & Phased Array Morphing (1-face / Rotating 360° / 3-face / 4-face)

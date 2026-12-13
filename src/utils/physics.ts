@@ -132,10 +132,14 @@ export function latLngToMetersOffset(
  * ============================================================================ */
 
 const RF_ENV_EXPONENT: Record<RFEnvironment, number> = {
-  open: 2.02,
-  suburban: 2.32,
-  urban: 2.68,
+  open: 2.15,
+  suburban: 2.38,
+  urban: 2.62,
 };
+
+// Realistic C-UAS passive RF link losses: receiver noise figure & wideband sweep loss (~9 dB)
+// + RF feeder/filter insertion loss (~5 dB) + UAV airframe shadowing, polarization & fading (~9 dB)
+const RF_SYSTEM_LOSS_DB = 23.0;
 
 export function getRFSensorDomeMetrics(params: RFSensorParams) {
   const freqHz = Number(params.scanBandMHz) * 1e6;
@@ -146,9 +150,10 @@ export function getRFSensorDomeMetrics(params: RFSensorParams) {
   const sectorBonusDb = params.antennaType === 'sector' ? 3.5 : 0;
   const totalGainDbi = params.antennaGainDbi + sectorBonusDb;
 
-  const linkBudgetDb = uavEirpDbm + totalGainDbi - fspl1m - params.sensitivityDbm;
+  const linkBudgetDb =
+    uavEirpDbm + totalGainDbi - RF_SYSTEM_LOSS_DB - fspl1m - params.sensitivityDbm;
   const rawRangeM = Math.pow(10, Math.max(0.8, linkBudgetDb) / (10 * pathLossExp));
-  const maxRangeM = Math.max(140, Math.min(2200, rawRangeM));
+  const maxRangeM = Math.max(80, Math.min(4500, rawRangeM));
 
   const gainNorm = Math.max(0, Math.min(1, params.antennaGainDbi / 18));
   const coneOfSilenceHalfAngleDeg = 10 + gainNorm * 52;
@@ -161,6 +166,7 @@ export function getRFSensorDomeMetrics(params: RFSensorParams) {
     pathLossExp,
     totalGainDbi,
     uavEirpDbm,
+    systemLossDb: RF_SYSTEM_LOSS_DB,
     coneOfSilenceHalfAngleDeg,
     maxElevationDeg,
     verticalBeamwidthDeg,
@@ -247,6 +253,7 @@ export function computeRFSensorPhysics(
     ? thermalFloorDbm
     : metrics.uavEirpDbm +
       metrics.totalGainDbi -
+      metrics.systemLossDb -
       pathLossDb -
       elevPenaltyDb -
       azPenaltyDb -
