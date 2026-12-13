@@ -152,12 +152,13 @@ export type WeatherCondition = 'clear' | 'moderate_rain' | 'storm';
 export interface AESARadarParams {
   arrayConfig: AESAArrayConfig;
   arrayAzimuthDeg: number; // center azimuth when single-120
+  sectorSpanDeg: number; // 30 - 150 deg azimuth opening angle when single-120
   rotationRpm: number; // 6 - 60 RPM when rotating-360
   band: AESABand;
   weather: WeatherCondition;
   txPowerW: number; // 50 - 1000 W
   antennaGainDb: number; // 20 - 38 dB
-  maxElevationDeg: number; // 35 - 75 deg
+  maxElevationDeg: number; // 15 - 80 deg
   uavRcsM2: number; // 0.005 - 0.5 m²
   enableBirds: boolean;
   uavOrbitDistanceM: number;

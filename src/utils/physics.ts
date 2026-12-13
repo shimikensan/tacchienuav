@@ -431,7 +431,10 @@ export function computeAESARadarPhysics(
   const uavElevationDeg = (Math.atan2(uavPosMeters.y, Math.max(0.1, horizDistM)) * 180) / Math.PI;
 
   const inConeOfSilence = uavElevationDeg > params.maxElevationDeg;
-  const sectorHalfAngle = 60;
+  const sectorHalfAngle =
+    params.arrayConfig === 'single-120'
+      ? Math.max(15, Math.min(75, params.sectorSpanDeg / 2))
+      : 60;
   const isFull360 = params.arrayConfig !== 'single-120';
   const azDelta = angularDiffDeg(uavAzimuthDeg, params.arrayAzimuthDeg);
   const inSector = isFull360 || azDelta <= sectorHalfAngle;
@@ -441,7 +444,7 @@ export function computeAESARadarPhysics(
   let arrayGainOffsetDb = 0;
   if (params.arrayConfig === 'rotating-360') {
     const dwellDelta = angularDiffDeg(uavAzimuthDeg, scanAzimuthDeg);
-    arrayGainOffsetDb = dwellDelta <= sectorHalfAngle ? 0 : -3.2;
+    arrayGainOffsetDb = dwellDelta <= 60 ? 0 : -3.2;
   } else if (params.arrayConfig === 'quad-360') {
     arrayGainOffsetDb = 0.8;
   }

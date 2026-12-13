@@ -451,7 +451,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
     } else if (subsystem === 'aesa-radar' && aesaRadar.arrayConfig === 'single-120') {
       isDirectional = true;
       sectorCenterAz = aesaRadar.arrayAzimuthDeg;
-      sectorSpan = 120;
+      sectorSpan = aesaRadar.sectorSpanDeg;
     } else if (subsystem === 'aesa-radar' && aesaRadar.arrayConfig === 'rotating-360') {
       isDirectional = true;
       sectorCenterAz = telemetry?.aesaRadar.scanAzimuthDeg ?? 0;

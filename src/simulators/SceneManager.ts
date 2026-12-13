@@ -669,13 +669,13 @@ export class SceneManager {
       opacity: 0.85,
     });
 
-    const initialAesaGeo = createCoverageDomeGeometry(35, 120, 0.85);
+    const initialAesaGeo = createCoverageDomeGeometry(32, 120, 1.0, true);
     this.aesaDomeMesh = new THREE.Mesh(initialAesaGeo, aesaMat);
     this.aesaDomeMesh.renderOrder = 2;
     this.aesaDomeWire = new THREE.Mesh(initialAesaGeo, aesaWireMat);
     this.aesaDomeWire.renderOrder = 3;
-    this.aesaConeRim = new THREE.Line(createConeOfSilenceRimGeometry(35, 0.85), aesaRimMat);
-    this.aesaConeRim.visible = false;
+    this.aesaConeRim = new THREE.Line(createConeOfSilenceRimGeometry(32, 1.0, 120), aesaRimMat);
+    this.aesaConeRim.visible = true;
     this.aesaConeRim.renderOrder = 4;
 
     this.aesaDomeGroup.add(this.aesaDomeMesh, this.aesaDomeWire, this.aesaConeRim);
@@ -1432,22 +1432,47 @@ export class SceneManager {
         y: -THREE.MathUtils.degToRad(cfg.aesaRadar.arrayAzimuthDeg),
         duration: dur,
         ease: 'power2.out',
+        overwrite: 'auto',
       });
     }
 
+    // Visually tilt the 1-face planar AESA panel to reflect the configured elevation coverage
+    const targetPanelTiltDeg = THREE.MathUtils.clamp(cfg.aesaRadar.maxElevationDeg * 0.45, 7, 34);
+    gsap.to(this.aesaRadarRig.singleFaceTiltGroup.rotation, {
+      x: THREE.MathUtils.degToRad(targetPanelTiltDeg - 16),
+      duration: dur,
+      ease: 'power2.out',
+      overwrite: 'auto',
+    });
+
     const aesaMetrics = getAESARadarDomeMetrics(cfg.aesaRadar);
-    const aesaSpan = isSingleOrRotating ? 120 : 360;
-    const nextAesaKey = `${Math.round(aesaMetrics.coneOfSilenceHalfAngleDeg)}_${aesaSpan}`;
+    const aesaSpan =
+      aesaCfg === 'single-120'
+        ? Math.max(30, Math.min(150, cfg.aesaRadar.sectorSpanDeg))
+        : aesaCfg === 'rotating-360'
+          ? 120
+          : 360;
+    const nextAesaKey = `${Math.round(aesaMetrics.coneOfSilenceHalfAngleDeg)}_${Math.round(aesaSpan)}`;
     if (nextAesaKey !== this.aesaDomeKey) {
       this.aesaDomeKey = nextAesaKey;
-      const newGeo = createCoverageDomeGeometry(aesaMetrics.coneOfSilenceHalfAngleDeg, aesaSpan, 0.88);
+      const newGeo = createCoverageDomeGeometry(
+        aesaMetrics.coneOfSilenceHalfAngleDeg,
+        aesaSpan,
+        1.0,
+        true
+      );
       this.aesaDomeMesh.geometry.dispose();
       this.aesaDomeMesh.geometry = newGeo;
       this.aesaDomeWire.geometry = newGeo;
-      const newRim = createConeOfSilenceRimGeometry(aesaMetrics.coneOfSilenceHalfAngleDeg, 0.88);
+      const newRim = createConeOfSilenceRimGeometry(
+        aesaMetrics.coneOfSilenceHalfAngleDeg,
+        1.0,
+        aesaSpan
+      );
       this.aesaConeRim.geometry.dispose();
       this.aesaConeRim.geometry = newRim;
     }
+    this.aesaConeRim.visible = true;
     const aesaRadiusU = aesaMetrics.maxRangeM * UNITS_PER_METER;
     gsap.to(this.aesaDomeGroup.scale, {
       x: aesaRadiusU,
@@ -1455,12 +1480,14 @@ export class SceneManager {
       z: aesaRadiusU,
       duration: dur,
       ease: 'power2.out',
+      overwrite: 'auto',
     });
     if (aesaCfg !== 'rotating-360') {
       gsap.to(this.aesaDomeGroup.rotation, {
         y: aesaCfg === 'single-120' ? -THREE.MathUtils.degToRad(cfg.aesaRadar.arrayAzimuthDeg) : 0,
         duration: dur,
         ease: 'power2.out',
+        overwrite: 'auto',
       });
     }
 
@@ -2358,7 +2385,8 @@ export class SceneManager {
         const phase = this.elapsedSec * (3.6 + i * 1.1) + i * 2.1;
         let azDeg: number;
         if (aesaCfg === 'single-120') {
-          azDeg = cfg.aesaRadar.arrayAzimuthDeg + Math.sin(phase) * 56;
+          const halfSpan = Math.max(8, cfg.aesaRadar.sectorSpanDeg / 2 - 3);
+          azDeg = cfg.aesaRadar.arrayAzimuthDeg + Math.sin(phase) * halfSpan;
         } else if (aesaCfg === 'rotating-360') {
           azDeg = normalizeAngleDeg(scanAzimuthDeg + Math.sin(phase) * 54);
         } else if (aesaCfg === 'tri-360') {
@@ -2368,8 +2396,8 @@ export class SceneManager {
           azDeg = normalizeAngleDeg(this.elapsedSec * (110 + i * 48) + i * 120);
         }
         const elevRad = THREE.MathUtils.clamp(
-          (0.18 + 0.55 * (0.5 + 0.5 * Math.sin(phase * 1.7 + i))) * maxElevRad,
-          0.08,
+          (0.12 + 0.8 * (0.5 + 0.5 * Math.sin(phase * 1.7 + i))) * maxElevRad,
+          0.05,
           maxElevRad
         );
         const beamLen = aesaRangeU * 0.92;
@@ -3081,6 +3109,7 @@ export class SceneManager {
     gsap.killTweensOf(this.safeZonePadGroup.position);
     gsap.killTweensOf(this.rfSensorRig.sectorPanelPivot.rotation);
     gsap.killTweensOf(this.aesaRadarRig.singleFaceGroup.rotation);
+    gsap.killTweensOf(this.aesaRadarRig.singleFaceTiltGroup.rotation);
     gsap.killTweensOf(this.rfJammerRig.emitterGlowMat);
     this.urbanGroup.children.forEach((c) => gsap.killTweensOf(c.scale));
 

@@ -60,6 +60,7 @@ const INITIAL_RF_SENSOR: RFSensorParams = {
 const INITIAL_AESA_RADAR: AESARadarParams = {
   arrayConfig: 'rotating-360',
   arrayAzimuthDeg: 40,
+  sectorSpanDeg: 120,
   rotationRpm: 24,
   band: 'X',
   weather: 'clear',

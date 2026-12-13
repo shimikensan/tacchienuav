@@ -244,17 +244,19 @@ function buildSectorRadialWallGeometry(
   flattenY: number,
   radialSegs: number,
   thetaSegs: number,
-  flipWinding: boolean
+  flipWinding: boolean,
+  thetaStart = 0
 ): THREE.BufferGeometry {
   const cosPhi = Math.cos(phiEdge);
   const sinPhi = Math.sin(phiEdge);
+  const thetaSpan = Math.PI / 2 - thetaStart;
   const positions: number[] = [];
   const indices: number[] = [];
 
   for (let ri = 0; ri <= radialSegs; ri++) {
     const r = ri / radialSegs;
     for (let ti = 0; ti <= thetaSegs; ti++) {
-      const theta = (ti / thetaSegs) * (Math.PI / 2);
+      const theta = thetaStart + (ti / thetaSegs) * thetaSpan;
       const sinT = Math.sin(theta);
       const cosT = Math.cos(theta);
       positions.push(
@@ -277,6 +279,44 @@ function buildSectorRadialWallGeometry(
       } else {
         indices.push(a, b, c, a, c, d);
       }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+function buildSectorElevationRoofGeometry(
+  phiStart: number,
+  phiSpanRad: number,
+  thetaStart: number,
+  flattenY: number,
+  radialSegs: number,
+  phiSegs: number
+): THREE.BufferGeometry {
+  const sinT = Math.sin(thetaStart);
+  const cosT = Math.cos(thetaStart) * flattenY;
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  for (let ri = 0; ri <= radialSegs; ri++) {
+    const r = ri / radialSegs;
+    for (let pi = 0; pi <= phiSegs; pi++) {
+      const phi = phiStart + (pi / phiSegs) * phiSpanRad;
+      positions.push(-r * Math.cos(phi) * sinT, r * cosT, r * Math.sin(phi) * sinT);
+    }
+  }
+
+  const stride = phiSegs + 1;
+  for (let ri = 0; ri < radialSegs; ri++) {
+    for (let pi = 0; pi < phiSegs; pi++) {
+      const a = ri * stride + pi;
+      const b = (ri + 1) * stride + pi;
+      const c = (ri + 1) * stride + (pi + 1);
+      const d = ri * stride + (pi + 1);
+      indices.push(a, c, b, a, d, c);
     }
   }
 
@@ -322,13 +362,15 @@ function buildSectorBaseFloorGeometry(
 
 /**
  * Creates a smooth, completely enclosed hemisphere or volumetric sector radiation lobe
- * with meshed radial side walls and base floor when azimuthSpanDeg < 360°.
+ * with meshed radial side walls, upper elevation conical roof (when cutZenithCone=true),
+ * and base floor when azimuthSpanDeg < 360°.
  * Unit radius = 1.0 so GSAP can smoothly animate scale.x / scale.y / scale.z.
  */
 export function createCoverageDomeGeometry(
-  _coneHalfAngleDeg: number,
+  coneHalfAngleDeg: number,
   azimuthSpanDeg: number,
-  verticalFlattenRatio: number
+  verticalFlattenRatio: number,
+  cutZenithCone = false
 ): THREE.BufferGeometry {
   const isFull360 = azimuthSpanDeg >= 359;
   const phiSpanRad = THREE.MathUtils.degToRad(Math.max(15, Math.min(360, azimuthSpanDeg)));
@@ -336,12 +378,14 @@ export function createCoverageDomeGeometry(
   // In SphereGeometry: x = -R*cos(phi)*sin(theta), z = R*sin(phi)*sin(theta)
   // For -Z direction: sin(phi) = -1, cos(phi) = 0 => phi = 1.5 * PI
   const phiStart = isFull360 ? 0 : Math.PI * 1.5 - phiSpanRad / 2;
-  const thetaStart = 0;
-  const thetaLength = Math.PI / 2;
+  const thetaStart = cutZenithCone
+    ? THREE.MathUtils.degToRad(Math.max(4, Math.min(78, coneHalfAngleDeg)))
+    : 0;
+  const thetaLength = Math.max(0.08, Math.PI / 2 - thetaStart);
   const flattenY = Math.max(0.28, Math.min(1.0, verticalFlattenRatio));
 
-  const widthSegs = isFull360 ? 56 : 28;
-  const heightSegs = 24;
+  const widthSegs = isFull360 ? 56 : Math.max(14, Math.round((azimuthSpanDeg / 120) * 28));
+  const heightSegs = cutZenithCone ? 18 : 24;
 
   const shellGeo = new THREE.SphereGeometry(
     1,
@@ -358,43 +402,92 @@ export function createCoverageDomeGeometry(
     shellGeo.scale(1, flattenY, 1);
   }
 
+  const radialSegs = 12;
+
   if (isFull360) {
+    if (cutZenithCone && thetaStart > 0.01) {
+      const coneRoof = buildSectorElevationRoofGeometry(
+        0,
+        Math.PI * 2,
+        thetaStart,
+        flattenY,
+        radialSegs,
+        widthSegs
+      );
+      return mergePositionGeometries([shellGeo, coneRoof]);
+    }
     shellGeo.computeVertexNormals();
     return shellGeo;
   }
 
-  // Enclose both radial side walls + base floor with crisp wireframe mesh grid
-  const radialSegs = 12;
-  const wallLeft = buildSectorRadialWallGeometry(phiStart, flattenY, radialSegs, 18, false);
+  // Enclose both radial side walls, upper elevation conical roof, and base floor
+  const wallLeft = buildSectorRadialWallGeometry(
+    phiStart,
+    flattenY,
+    radialSegs,
+    14,
+    false,
+    thetaStart
+  );
   const wallRight = buildSectorRadialWallGeometry(
     phiStart + phiSpanRad,
     flattenY,
     radialSegs,
-    18,
-    true
+    14,
+    true,
+    thetaStart
   );
   const baseFloor = buildSectorBaseFloorGeometry(phiStart, phiSpanRad, radialSegs, widthSegs);
+  const parts: THREE.BufferGeometry[] = [shellGeo, wallLeft, wallRight, baseFloor];
+  if (cutZenithCone && thetaStart > 0.01) {
+    parts.push(
+      buildSectorElevationRoofGeometry(
+        phiStart,
+        phiSpanRad,
+        thetaStart,
+        flattenY,
+        radialSegs,
+        widthSegs
+      )
+    );
+  }
 
-  return mergePositionGeometries([shellGeo, wallLeft, wallRight, baseFloor]);
+  return mergePositionGeometries(parts);
 }
 
 /**
- * Creates a visual ring rim around the zenith Cone of Silence opening so
- * operators clearly see the overhead blind zone boundary.
+ * Creates a visual boundary rim around the zenith Cone of Silence (360°)
+ * or the upper elevation wedge contour (sector < 360°) so operators clearly
+ * see both azimuth opening angle and maximum elevation angle in 3D.
  */
 export function createConeOfSilenceRimGeometry(
   coneHalfAngleDeg: number,
-  verticalFlattenRatio: number
+  verticalFlattenRatio: number,
+  azimuthSpanDeg = 360
 ): THREE.BufferGeometry {
-  const coneRad = THREE.MathUtils.degToRad(Math.max(4, Math.min(72, coneHalfAngleDeg)));
+  const coneRad = THREE.MathUtils.degToRad(Math.max(4, Math.min(78, coneHalfAngleDeg)));
   const r = Math.sin(coneRad);
   const y = Math.cos(coneRad) * Math.max(0.28, Math.min(1.0, verticalFlattenRatio));
   const points: THREE.Vector3[] = [];
-  const segs = 48;
-  for (let i = 0; i <= segs; i++) {
-    const a = (i / segs) * Math.PI * 2;
-    points.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r));
+
+  if (azimuthSpanDeg >= 359) {
+    const segs = 48;
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      points.push(new THREE.Vector3(-Math.cos(a) * r, y, Math.sin(a) * r));
+    }
+  } else {
+    const phiSpanRad = THREE.MathUtils.degToRad(Math.max(15, Math.min(360, azimuthSpanDeg)));
+    const phiStart = Math.PI * 1.5 - phiSpanRad / 2;
+    const segs = 32;
+    points.push(new THREE.Vector3(0, 0, 0));
+    for (let i = 0; i <= segs; i++) {
+      const phi = phiStart + (i / segs) * phiSpanRad;
+      points.push(new THREE.Vector3(-Math.cos(phi) * r, y, Math.sin(phi) * r));
+    }
+    points.push(new THREE.Vector3(0, 0, 0));
   }
+
   return new THREE.BufferGeometry().setFromPoints(points);
 }
 
@@ -537,6 +630,7 @@ export function buildRFSensorModel(): RFSensorModelRig {
 export interface AESARadarModelRig {
   group: THREE.Group;
   singleFaceGroup: THREE.Group;
+  singleFaceTiltGroup: THREE.Group;
   triFaceGroup: THREE.Group;
   quadFaceGroup: THREE.Group;
 }
@@ -593,27 +687,30 @@ export function buildAESARadarModel(aesaPanelTex: THREE.CanvasTexture): AESARada
   neck.position.y = 2.25;
   group.add(neck);
 
-  // 3A. Single-Face 120° Planar AESA Panel Assembly (used for static 120° & rotating 360°)
+  // 3A. Single-Face Planar AESA Panel Assembly (used for static 1-face & rotating 360°)
   const singleFaceGroup = new THREE.Group();
   singleFaceGroup.position.y = 3.65;
+
+  const singleFaceTiltGroup = new THREE.Group();
+  singleFaceGroup.add(singleFaceTiltGroup);
 
   const backHousing = new THREE.Mesh(new THREE.BoxGeometry(2.5, 2.05, 0.62), matHull);
   backHousing.rotation.x = THREE.MathUtils.degToRad(16);
   backHousing.castShadow = true;
-  singleFaceGroup.add(backHousing);
+  singleFaceTiltGroup.add(backHousing);
 
   const arrayFace = new THREE.Mesh(new THREE.PlaneGeometry(2.26, 1.82), matPanelFace);
   arrayFace.position.set(0, 0.09, -0.32);
   arrayFace.rotation.y = Math.PI;
   arrayFace.rotation.x = THREE.MathUtils.degToRad(-16);
-  singleFaceGroup.add(arrayFace);
+  singleFaceTiltGroup.add(arrayFace);
 
   // Cooling fins behind panel
   for (let k = -3; k <= 3; k++) {
     const fin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.65, 0.3), matSteel);
     fin.position.set(k * 0.32, -0.05, 0.36);
     fin.rotation.x = THREE.MathUtils.degToRad(16);
-    singleFaceGroup.add(fin);
+    singleFaceTiltGroup.add(fin);
   }
   group.add(singleFaceGroup);
 
@@ -684,7 +781,7 @@ export function buildAESARadarModel(aesaPanelTex: THREE.CanvasTexture): AESARada
   quadFaceGroup.visible = false;
   group.add(quadFaceGroup);
 
-  return { group, singleFaceGroup, triFaceGroup, quadFaceGroup };
+  return { group, singleFaceGroup, singleFaceTiltGroup, triFaceGroup, quadFaceGroup };
 }
 
 export interface RFJammerModelRig {

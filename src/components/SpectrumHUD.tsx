@@ -50,7 +50,7 @@ const RADAR_STATUS_LABEL: Record<string, { text: string; colorClass: string }> =
   NLOS_BLOCKED: { text: 'NLOS - BLOCKED', colorClass: 'text-amber-400' },
   CONE_OF_SILENCE: { text: 'VÙNG MÙ ĐỈNH ĐẦU', colorClass: 'text-amber-400' },
   OUT_OF_RANGE: { text: 'NGOÀI TẦM RADAR', colorClass: 'text-slate-400' },
-  OUT_OF_SECTOR: { text: 'NGOÀI GÓC 120°', colorClass: 'text-slate-400' },
+  OUT_OF_SECTOR: { text: 'NGOÀI GÓC MỞ RADAR', colorClass: 'text-slate-400' },
 };
 
 const EOIR_STATUS_LABEL: Record<string, { text: string; colorClass: string }> = {
@@ -247,7 +247,7 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
                         ? '3×120°'
                         : aesaRadar.arrayConfig === 'quad-360'
                           ? '4×90°'
-                          : '1×120°'
+                          : `1×${aesaRadar.sectorSpanDeg}° · EL ${aesaRadar.maxElevationDeg}°`
                   }`)}
             {subsystem === 'eo-ir' &&
               `${eoIr.opticalZoom}x · FOV ${telemetry ? telemetry.eoIr.horizontalFovDeg.toFixed(1) : '12.0'}°`}
@@ -913,17 +913,36 @@ function renderAESARadarScope(
   ctx.stroke();
 
   const sweepAz = telem ? telem.aesaRadar.scanAzimuthDeg : (t * 140) % 360;
-  const sweepRad = ((sweepAz - 90) * Math.PI) / 180;
+  const singleHalfSpan = Math.max(15, Math.min(75, params.sectorSpanDeg / 2));
+  const activeSweepAz =
+    params.arrayConfig === 'single-120'
+      ? params.arrayAzimuthDeg + Math.sin(t * 2.8) * singleHalfSpan
+      : sweepAz;
+  const sweepRad = ((activeSweepAz - 90) * Math.PI) / 180;
 
   if (params.arrayConfig === 'single-120') {
-    const startRad = ((params.arrayAzimuthDeg - 60 - 90) * Math.PI) / 180;
-    const endRad = ((params.arrayAzimuthDeg + 60 - 90) * Math.PI) / 180;
+    const startRad = ((params.arrayAzimuthDeg - singleHalfSpan - 90) * Math.PI) / 180;
+    const endRad = ((params.arrayAzimuthDeg + singleHalfSpan - 90) * Math.PI) / 180;
     ctx.beginPath();
     ctx.moveTo(cx, cy);
     ctx.arc(cx, cy, radius, startRad, endRad);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.18)';
     ctx.fill();
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.65)';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    // Inner amber arc showing zenith Cone-of-Silence boundary derived from maxElevationDeg
+    const coneFrac = Math.max(0.08, Math.min(0.85, Math.cos((params.maxElevationDeg * Math.PI) / 180)));
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.75)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius * coneFrac, startRad, endRad);
+    ctx.stroke();
+    ctx.restore();
   } else if (params.arrayConfig === 'rotating-360') {
     const startRad = ((sweepAz - 60 - 90) * Math.PI) / 180;
     const endRad = ((sweepAz + 60 - 90) * Math.PI) / 180;
@@ -952,7 +971,8 @@ function renderAESARadarScope(
 
   ctx.beginPath();
   ctx.moveTo(cx, cy);
-  ctx.arc(cx, cy, radius, sweepRad - 0.35, sweepRad);
+  const trailSpan = params.arrayConfig === 'single-120' ? 0.16 : 0.35;
+  ctx.arc(cx, cy, radius, sweepRad - trailSpan, sweepRad);
   ctx.closePath();
   ctx.fillStyle = 'rgba(52, 211, 153, 0.24)';
   ctx.fill();

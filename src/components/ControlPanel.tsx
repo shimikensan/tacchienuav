@@ -740,13 +740,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-medium text-slate-300">Cấu hình mảng pha AESA</span>
                 <span className="font-mono text-[10px] text-emerald-300">
-                  {aesaRadar.arrayConfig === 'single-120' ? 'Phủ 120°' : 'Phủ kín 360°'}
+                  {aesaRadar.arrayConfig === 'single-120'
+                    ? `Phủ ${aesaRadar.sectorSpanDeg}° × ${aesaRadar.maxElevationDeg}°`
+                    : 'Phủ kín 360°'}
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-1.5 p-1 rounded-md bg-slate-950/80 border border-slate-800">
                 {(
                   [
-                    { id: 'single-120', label: '1 Mặt tĩnh (120°)' },
+                    { id: 'single-120', label: '1 Mặt tĩnh' },
                     { id: 'rotating-360', label: 'Radar quay (360°)' },
                     { id: 'tri-360', label: '3 Radar ghép (360°)' },
                     { id: 'quad-360', label: '4 Radar ghép (360°)' },
@@ -769,16 +771,46 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             </div>
 
             {aesaRadar.arrayConfig === 'single-120' && (
-              <SliderField
-                label="Góc hướng mặt mảng pha"
-                valueText={`${aesaRadar.arrayAzimuthDeg}°`}
-                min={0}
-                max={360}
-                step={5}
-                value={aesaRadar.arrayAzimuthDeg}
-                accent="emerald"
-                onChange={(v) => onChangeAESARadar({ arrayAzimuthDeg: v })}
-              />
+              <div className="rounded-md border border-emerald-500/30 bg-emerald-950/20 p-2.5 space-y-2.5">
+                <div className="flex items-center justify-between text-[10px] font-mono text-emerald-300">
+                  <span className="font-semibold uppercase tracking-wide">
+                    Hình học chùm quét 1 mặt tĩnh
+                  </span>
+                  <span>
+                    AZ {aesaRadar.sectorSpanDeg}° · EL {aesaRadar.maxElevationDeg}°
+                  </span>
+                </div>
+                <SliderField
+                  label="Góc hướng mặt mảng pha"
+                  valueText={`${aesaRadar.arrayAzimuthDeg}°`}
+                  min={0}
+                  max={360}
+                  step={5}
+                  value={aesaRadar.arrayAzimuthDeg}
+                  accent="emerald"
+                  onChange={(v) => onChangeAESARadar({ arrayAzimuthDeg: v })}
+                />
+                <SliderField
+                  label="Góc mở phương vị (Azimuth)"
+                  valueText={`${aesaRadar.sectorSpanDeg}° (±${Math.round(aesaRadar.sectorSpanDeg / 2)}°)`}
+                  min={30}
+                  max={150}
+                  step={5}
+                  value={aesaRadar.sectorSpanDeg}
+                  accent="emerald"
+                  onChange={(v) => onChangeAESARadar({ sectorSpanDeg: v })}
+                />
+                <SliderField
+                  label="Góc ngẩng quét (Elevation)"
+                  valueText={`${aesaRadar.maxElevationDeg}° (Mù ±${90 - aesaRadar.maxElevationDeg}°)`}
+                  min={15}
+                  max={80}
+                  step={1}
+                  value={aesaRadar.maxElevationDeg}
+                  accent="emerald"
+                  onChange={(v) => onChangeAESARadar({ maxElevationDeg: v })}
+                />
+              </div>
             )}
 
             {aesaRadar.arrayConfig === 'rotating-360' && (
@@ -901,16 +933,18 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               onChange={(v) => onChangeAESARadar({ antennaGainDb: v })}
             />
 
-            <SliderField
-              label="Góc ngẩng tối đa"
-              valueText={`${aesaRadar.maxElevationDeg}° (Mù ±${90 - aesaRadar.maxElevationDeg}°)`}
-              min={35}
-              max={75}
-              step={1}
-              value={aesaRadar.maxElevationDeg}
-              accent="emerald"
-              onChange={(v) => onChangeAESARadar({ maxElevationDeg: v })}
-            />
+            {aesaRadar.arrayConfig !== 'single-120' && (
+              <SliderField
+                label="Góc ngẩng tối đa"
+                valueText={`${aesaRadar.maxElevationDeg}° (Mù ±${90 - aesaRadar.maxElevationDeg}°)`}
+                min={15}
+                max={80}
+                step={1}
+                value={aesaRadar.maxElevationDeg}
+                accent="emerald"
+                onChange={(v) => onChangeAESARadar({ maxElevationDeg: v })}
+              />
+            )}
 
             <SliderField
               label="Tiết diện phản xạ RCS UAV"
@@ -2532,7 +2566,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     { id: 'rotating-360', label: 'Radar quay 360°' },
                     { id: 'quad-360', label: '4 Mặt ghép 360°' },
                     { id: 'tri-360', label: '3 Mặt ghép 360°' },
-                    { id: 'single-120', label: '1 Mặt tĩnh 120°' },
+                    { id: 'single-120', label: `1 Mặt tĩnh (${aesaRadar.sectorSpanDeg}°)` },
                   ] as { id: AESAArrayConfig; label: string }[]
                 ).map((opt) => (
                   <button
