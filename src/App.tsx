@@ -664,22 +664,25 @@ export default function App() {
       />
 
       {/* Top Command Navigation Bar */}
-      <header className="fixed top-0 left-0 right-0 z-30 h-14 px-4 flex items-center justify-between gap-3 border-b border-slate-700/80 bg-slate-900/85 backdrop-blur-md">
+      <header className="fixed top-0 left-0 right-0 z-30 h-14 px-3 2xl:px-4 flex items-center justify-between gap-2 2xl:gap-3 border-b border-slate-700/80 bg-slate-900/85 backdrop-blur-md">
         {/* Brand Wordmark */}
-        <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
+        <div
+          className="flex items-center gap-1.5 2xl:gap-2 whitespace-nowrap shrink-0"
+          title="C-UAS 3D"
+        >
           <ShieldCheck className="w-5 h-5 text-sky-400 shrink-0" />
           <h1
-            className="text-sm xl:text-base font-bold tracking-wider text-slate-100 whitespace-nowrap"
+            className="text-sm 2xl:text-base font-bold tracking-wider text-slate-100 whitespace-nowrap"
             style={{ fontFamily: 'var(--font-display)' }}
           >
-            C-UAS 3D Tactical Simulator
+            C-UAS 3D
           </h1>
         </div>
 
         {/* 5 Subsystem Switcher Tabs */}
         <nav
           aria-label="Chuyển đổi phân hệ C-UAS"
-          className="flex items-center gap-1 p-1 rounded-lg bg-slate-950/85 border border-slate-800 shrink-0"
+          className="flex items-center gap-0.5 2xl:gap-1 p-1 rounded-lg bg-slate-950/85 border border-slate-800 shrink-0"
         >
           {SUBSYSTEM_TABS.map((tab) => {
             const active = subsystem === tab.id;
@@ -698,7 +701,8 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => setSubsystem(tab.id)}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                title={tab.label}
+                className={`flex items-center gap-1 2xl:gap-1.5 px-2 2xl:px-2.5 py-1.5 rounded-md text-[11px] 2xl:text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? activeStyle
                     : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
@@ -709,21 +713,33 @@ export default function App() {
                 {tab.id === 'eo-ir' && <Camera className="w-3.5 h-3.5 shrink-0" />}
                 {tab.id === 'sensor-fusion' && <Layers className="w-3.5 h-3.5 shrink-0" />}
                 {tab.id === 'rf-jammer' && <Zap className="w-3.5 h-3.5 shrink-0" />}
-                <span>{tab.label}</span>
+                <span>
+                  {tab.id === 'eo-ir' ? (
+                    <>
+                      <span className="hidden 2xl:inline">Camera </span>EO/IR AI
+                    </>
+                  ) : tab.id === 'sensor-fusion' ? (
+                    <>
+                      Hợp nhất<span className="hidden 2xl:inline"> (Fusion)</span>
+                    </>
+                  ) : (
+                    tab.label
+                  )}
+                </span>
               </button>
             );
           })}
         </nav>
 
         {/* Right Tactical Actions & Station Coordinates */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 2xl:gap-2 shrink-0">
           {/* Web Audio Tactical Synthesizer Toggle + Compact Volume Control */}
-          <div className="flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-700/80 bg-slate-950/75 shrink-0">
+          <div className="flex items-center gap-1.5 px-2 py-1.5 rounded-md border border-slate-700/80 bg-slate-950/75 shrink-0">
             <button
               type="button"
               onClick={handleToggleAudio}
               title={audioEnabled ? 'Tắt âm thanh cảnh báo' : 'Bật âm thanh cảnh báo Web Audio'}
-              className={`flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              className={`flex items-center gap-1 text-[11px] 2xl:text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                 audioEnabled ? 'text-cyan-300 hover:text-cyan-200' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
@@ -732,7 +748,7 @@ export default function App() {
               ) : (
                 <VolumeX className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span className="hidden xl:inline">{audioEnabled ? 'Âm thanh' : 'Tắt âm'}</span>
+              <span className="hidden min-[1720px]:inline">{audioEnabled ? 'Âm thanh' : 'Tắt âm'}</span>
             </button>
             {audioEnabled && (
               <input
@@ -743,7 +759,7 @@ export default function App() {
                 step={0.05}
                 value={audioVolume}
                 onChange={(e) => setAudioVolume(Number(e.target.value))}
-                className="w-12 h-1 accent-cyan-400 cursor-pointer"
+                className="w-10 2xl:w-12 h-1 accent-cyan-400 cursor-pointer"
               />
             )}
           </div>
@@ -752,49 +768,61 @@ export default function App() {
             type="button"
             onClick={() => setSwarm((prev) => ({ ...prev, enabled: !prev.enabled }))}
             title="Kích hoạt kịch bản tấn công bầy đàn nhiều UAV đồng thời"
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`flex items-center gap-1 2xl:gap-1.5 px-2 2xl:px-2.5 py-1.5 rounded-md text-[11px] 2xl:text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               swarm.enabled
                 ? 'bg-rose-500/20 border-rose-500/60 text-rose-200'
                 : 'bg-slate-950/70 border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
             }`}
           >
             <Zap className="w-3.5 h-3.5 shrink-0 text-rose-400" />
-            <span>{swarm.enabled ? `Bầy đàn (${swarm.count})` : 'Bầy đàn UAV'}</span>
+            <span>
+              {swarm.enabled ? (
+                `Bầy đàn (${swarm.count})`
+              ) : (
+                <>
+                  Bầy đàn<span className="hidden 2xl:inline"> UAV</span>
+                </>
+              )}
+            </span>
           </button>
 
           <button
             type="button"
             onClick={() => setUrbanMode((v) => !v)}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            title="Bật/tắt môi trường tòa nhà đô thị 3D kiểm tra che khuất tầm nhìn (LOS/NLOS)"
+            className={`flex items-center gap-1 2xl:gap-1.5 px-2 2xl:px-2.5 py-1.5 rounded-md text-[11px] 2xl:text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               urbanMode
                 ? 'bg-amber-500/20 border-amber-500/60 text-amber-200'
                 : 'bg-slate-950/70 border-slate-700/80 text-slate-300 hover:text-white hover:border-slate-500'
             }`}
           >
             <Building2 className="w-3.5 h-3.5 shrink-0" />
-            <span>Đô thị 3D (LOS)</span>
+            <span>
+              Đô thị 3D<span className="hidden 2xl:inline"> (LOS)</span>
+            </span>
           </button>
 
           <button
             type="button"
             onClick={handleResetCamera}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-700/80 bg-slate-950/70 text-slate-300 hover:text-white hover:border-slate-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Đặt lại góc nhìn Camera 3D"
+            className="flex items-center gap-1 2xl:gap-1.5 px-2 2xl:px-2.5 py-1.5 rounded-md text-[11px] 2xl:text-xs font-medium border border-slate-700/80 bg-slate-950/70 text-slate-300 hover:text-white hover:border-slate-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden xl:inline">Reset Camera</span>
+            <span className="hidden min-[1720px]:inline">Reset Camera</span>
           </button>
 
           <button
             type="button"
             onClick={() => setReportModalOpen(true)}
             title="Xem & xuất tóm tắt báo cáo tác chiến điện tử (PDF / CSV)"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold border border-sky-500/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+            className="flex items-center gap-1 2xl:gap-1.5 px-2 2xl:px-2.5 py-1.5 rounded-md text-[11px] 2xl:text-xs font-semibold border border-sky-500/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
           >
             <FileText className="w-3.5 h-3.5 shrink-0 text-sky-300" />
             <span>Báo cáo ({tacticalEvents.length})</span>
           </button>
 
-          <div className="hidden 2xl:flex items-center gap-1.5 pl-2 border-l border-slate-700/80 text-[11px] font-mono tabular-nums text-slate-300 whitespace-nowrap shrink-0">
+          <div className="hidden min-[1720px]:flex items-center gap-1.5 pl-2 border-l border-slate-700/80 text-[11px] font-mono tabular-nums text-slate-300 whitespace-nowrap shrink-0">
             <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             <span>
               {coords.lat.toFixed(4)}°N, {coords.lng.toFixed(4)}°E
