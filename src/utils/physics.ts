@@ -773,7 +773,13 @@ const SPOOF_PATH_LOSS_DIVISOR = 26;
 
 export function getRFJammerMetrics(params: RFJammerParams) {
   const jammerPowerDbm = 10 * Math.log10(Math.max(1, params.txPowerW) * 1000);
-  const antennaPeakGainDbi = params.antennaType === 'directional' ? 14.0 : 4.0;
+  const clampedBeamwidthDeg = Math.max(16, Math.min(90, params.beamwidthDeg ?? 44));
+  // Narrowing the directional cone concentrates gain (+dBi); widening spreads energy across a broader sector
+  const dirGainDbi = Math.max(
+    10.0,
+    Math.min(18.5, 14.0 + 12.0 * Math.log10(44 / clampedBeamwidthDeg))
+  );
+  const antennaPeakGainDbi = params.antennaType === 'directional' ? dirGainDbi : 4.0;
   const waveformGainDb = WAVEFORM_GAIN_DB[params.waveform];
   const pilotEirpDbm = 31.0;
 
@@ -816,7 +822,7 @@ export function getRFJammerMetrics(params: RFJammerParams) {
     }
   } else if (params.countermeasureMode === 'gnss_spoofing') {
     // GNSS Spoofing range synchronized with spoofMarginDb >= SPOOF_THRESHOLD_DB
-    const spoofAntOffsetDb = params.antennaType === 'directional' ? 0 : -6;
+    const spoofAntOffsetDb = params.antennaType === 'directional' ? dirGainDbi - 14.0 : -6;
     const spoofMarginAboveThresh =
       params.spoofPowerAdvantageDb + spoofAntOffsetDb - SPOOF_THRESHOLD_DB;
     const rawSpoofRangeM =
@@ -831,7 +837,10 @@ export function getRFJammerMetrics(params: RFJammerParams) {
           ? 1.18
           : 0.85;
     const txFactor = Math.sqrt(params.txPowerW / 40);
-    const antFactor = params.antennaType === 'directional' ? 1.35 : 0.82;
+    const antFactor =
+      params.antennaType === 'directional'
+        ? 1.35 * Math.pow(10, (dirGainDbi - 14.0) / 20)
+        : 0.82;
     effectiveRangeM = Math.max(200, Math.min(4500, 680 * protoFactor * txFactor * antFactor));
   }
 
@@ -852,7 +861,8 @@ export function computeRFJammerPhysics(
   isNLOS: boolean,
   sweepPhase: number,
   takeoverProgressPct: number,
-  uavFlightMode: UAVFlightMode = 'rc_active'
+  uavFlightMode: UAVFlightMode = 'rc_active',
+  aimElevationDeg = 15
 ): RFJammerTelemetry {
   const isAutonomousSilent = uavFlightMode === 'autonomous_silent';
   const metrics = getRFJammerMetrics(params);
@@ -871,8 +881,25 @@ export function computeRFJammerPhysics(
   );
 
   const uavAzimuthDeg = xzToAzimuthDeg(uavPosMeters.x, uavPosMeters.z);
-  const aimErrorDeg = angularDiffDeg(uavAzimuthDeg, aimAzimuthDeg);
-  const beamHalfAngleDeg = 24;
+  const horizDistM = Math.max(0.5 * METERS_PER_UNIT, Math.hypot(uavPosMeters.x, uavPosMeters.z));
+  const uavElevationDeg =
+    (Math.atan2(uavPosMeters.y - 3.83 * METERS_PER_UNIT, horizDistM) * 180) / Math.PI;
+
+  // True 3D conical off-boresight angle between directional gun axis and UAV line-of-sight
+  const uavAzRad = (uavAzimuthDeg * Math.PI) / 180;
+  const uavElRad = (uavElevationDeg * Math.PI) / 180;
+  const aimAzRad = (aimAzimuthDeg * Math.PI) / 180;
+  const aimElRad = (aimElevationDeg * Math.PI) / 180;
+  const cosOffBoresight = Math.max(
+    -1,
+    Math.min(
+      1,
+      Math.cos(uavElRad) * Math.cos(aimElRad) * Math.cos(uavAzRad - aimAzRad) +
+        Math.sin(uavElRad) * Math.sin(aimElRad)
+    )
+  );
+  const aimErrorDeg = (Math.acos(cosOffBoresight) * 180) / Math.PI;
+  const beamHalfAngleDeg = Math.max(8, Math.min(45, (params.beamwidthDeg ?? 44) / 2));
   const isAimedAtUav = params.antennaType === 'omni' || aimErrorDeg <= beamHalfAngleDeg;
 
   let effectiveJammerGainDbi = metrics.antennaPeakGainDbi;
@@ -925,7 +952,8 @@ export function computeRFJammerPhysics(
 
   // GNSS Spoofing Margin over true satellite signal (-130 dBm), synchronized with effectiveRangeM:
   // Drops with distance, antenna type offset, -18 dB NLOS penalty, and off-axis directional lobe
-  const spoofAntOffsetDb = params.antennaType === 'directional' ? 0 : -6;
+  const spoofAntOffsetDb =
+    params.antennaType === 'directional' ? metrics.antennaPeakGainDbi - 14.0 : -6;
   const distLossSpoof =
     SPOOF_PATH_LOSS_DIVISOR * Math.log10(Math.max(40, jammerToUavDistanceM) / SPOOF_REF_RANGE_M);
   const offAxisPenalty = isAimedAtUav ? 0 : 18;
@@ -1018,6 +1046,7 @@ export function computeRFJammerPhysics(
     uavAltitudeM: uavPosMeters.y,
     uavAzimuthDeg,
     aimAzimuthDeg,
+    aimElevationDeg,
     isAimedAtUav,
     isNLOS,
     nlosPenaltyDb,
@@ -1383,7 +1412,8 @@ export function computeSwarmSummary(
   rfParams: RFSensorParams,
   stationCoords: StationCoords,
   uavType: UAVTargetType,
-  activeJamTargetId: string | null
+  activeJamTargetId: string | null,
+  aimElevationDeg = 15
 ): SwarmSummaryTelemetry {
   if (!swarmCfg.enabled || drones.length === 0) {
     return {
@@ -1432,7 +1462,8 @@ export function computeSwarmSummary(
       d.isNLOS,
       sweepPhase,
       d.takeoverProgressPct,
-      rfParams.uavFlightMode
+      rfParams.uavFlightMode,
+      aimElevationDeg
     );
 
     const threatScore =

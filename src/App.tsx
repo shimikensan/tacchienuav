@@ -93,6 +93,8 @@ const INITIAL_RF_JAMMER: RFJammerParams = {
   antennaType: 'directional',
   autoTrack: true,
   manualAzimuthDeg: 45,
+  beamwidthDeg: 44,
+  manualElevationDeg: 15,
   bandRC24: true,
   bandRC58: true,
   bandGNSS: false,

@@ -48,7 +48,7 @@ import type {
   UAVTargetType,
   WeatherCondition,
 } from '../types/cuas';
-import { CARDINAL_DIRECTION_META, UAV_TARGET_SPECS } from '../utils/physics';
+import { CARDINAL_DIRECTION_META, UAV_TARGET_SPECS, getRFJammerMetrics } from '../utils/physics';
 
 interface ControlPanelProps {
   subsystem: SubsystemId;
@@ -1594,7 +1594,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             </div>
 
             {rfJammer.antennaType === 'directional' && (
-              <div className="space-y-2.5">
+              <div className="space-y-2.5 p-2.5 rounded-md bg-slate-950/60 border border-slate-800/80">
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
                     <Crosshair
@@ -1627,6 +1627,66 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   </button>
                 </div>
 
+                <SliderField
+                  label="Góc mở chùm sóng (Beamwidth)"
+                  valueText={`${rfJammer.beamwidthDeg}° (±${Math.round(rfJammer.beamwidthDeg / 2)}°)`}
+                  min={16}
+                  max={90}
+                  step={2}
+                  value={rfJammer.beamwidthDeg}
+                  accent={
+                    cmMode === 'gnss_spoofing'
+                      ? 'purple'
+                      : cmMode === 'takeover'
+                        ? 'cyan'
+                        : 'amber'
+                  }
+                  onChange={(v) => onChangeRFJammer({ beamwidthDeg: v })}
+                />
+
+                <SliderField
+                  label="Góc ngẩng nòng (Elevation)"
+                  valueText={
+                    rfJammer.autoTrack
+                      ? `Auto ${Math.round(telemetry?.rfJammer.aimElevationDeg ?? rfJammer.manualElevationDeg)}°`
+                      : `${rfJammer.manualElevationDeg}°`
+                  }
+                  min={-5}
+                  max={75}
+                  step={1}
+                  value={
+                    rfJammer.autoTrack
+                      ? Math.max(
+                          -5,
+                          Math.min(
+                            75,
+                            Math.round(telemetry?.rfJammer.aimElevationDeg ?? rfJammer.manualElevationDeg)
+                          )
+                        )
+                      : rfJammer.manualElevationDeg
+                  }
+                  accent={
+                    cmMode === 'gnss_spoofing'
+                      ? 'purple'
+                      : cmMode === 'takeover'
+                        ? 'cyan'
+                        : 'amber'
+                  }
+                  onChange={(v) =>
+                    onChangeRFJammer({
+                      autoTrack: false,
+                      manualElevationDeg: v,
+                      ...(rfJammer.autoTrack
+                        ? {
+                            manualAzimuthDeg: Math.round(
+                              telemetry?.rfJammer.aimAzimuthDeg ?? rfJammer.manualAzimuthDeg
+                            ),
+                          }
+                        : {}),
+                    })
+                  }
+                />
+
                 {!rfJammer.autoTrack && (
                   <SliderField
                     label="Góc quay nòng thủ công"
@@ -1645,6 +1705,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     onChange={(v) => onChangeRFJammer({ manualAzimuthDeg: v })}
                   />
                 )}
+
+                <p className="text-[10px] leading-relaxed text-slate-400">
+                  Thu hẹp góc mở giúp tập trung búp sóng (tăng EIRP & cự ly); mở rộng để bao phủ nhiều UAV cùng lúc. Kéo góc ngẩng sẽ tự chuyển sang chỉnh tay.
+                </p>
               </div>
             )}
 
@@ -1716,11 +1780,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     <span>
                       EIRP:{' '}
                       <strong className="text-slate-200">
-                        {(
-                          10 * Math.log10(Math.max(1, rfJammer.txPowerW) * 1000) +
-                          (rfJammer.antennaType === 'directional' ? 14 : 4)
-                        ).toFixed(1)}{' '}
-                        dBm
+                        {(() => {
+                          const m = getRFJammerMetrics(rfJammer);
+                          return `${(m.jammerPowerDbm + m.antennaPeakGainDbi).toFixed(1)} dBm (${m.antennaPeakGainDbi.toFixed(1)} dBi)`;
+                        })()}
                       </strong>
                     </span>
                     <span>

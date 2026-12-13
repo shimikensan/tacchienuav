@@ -1576,28 +1576,36 @@ export class SceneManager {
       (r.material as THREE.MeshBasicMaterial).color.setHex(modePalette.ring);
     }
 
-    // Smoothly morph Jammer Omni Dome & Directional Beam Length
+    // Smoothly morph Jammer Omni Dome & Directional Beam Length + Opening Angle
+    const jamBeamHalfDeg = Math.max(8, Math.min(45, (cfg.rfJammer.beamwidthDeg ?? 44) / 2));
+    const dirConeWidthScale =
+      Math.tan(THREE.MathUtils.degToRad(jamBeamHalfDeg)) /
+      Math.tan(THREE.MathUtils.degToRad(22));
+
     gsap.to(this.jammerDomeGroup.scale, {
       x: jamRangeU,
       y: jamRangeU,
       z: jamRangeU,
       duration: dur,
       ease: 'power2.out',
+      overwrite: 'auto',
     });
 
     gsap.to(this.jammerDirConeMesh.scale, {
-      x: jamRangeU,
-      y: jamRangeU,
+      x: jamRangeU * dirConeWidthScale,
+      y: jamRangeU * dirConeWidthScale,
       z: jamRangeU,
       duration: dur,
       ease: 'power2.out',
+      overwrite: 'auto',
     });
     gsap.to(this.jammerDirWireMesh.scale, {
-      x: jamRangeU,
-      y: jamRangeU,
+      x: jamRangeU * dirConeWidthScale,
+      y: jamRangeU * dirConeWidthScale,
       z: jamRangeU,
       duration: dur,
       ease: 'power2.out',
+      overwrite: 'auto',
     });
 
     // TX ON vs TX OFF visual glow & opacity transitions
@@ -2062,7 +2070,8 @@ export class SceneManager {
     } else {
       const diff = ((cfg.rfJammer.manualAzimuthDeg - this.jammerCurrentAimAzDeg + 540) % 360) - 180;
       this.jammerCurrentAimAzDeg = normalizeAngleDeg(this.jammerCurrentAimAzDeg + diff * Math.min(1, dt * 7));
-      this.jammerCurrentAimElevDeg += (10 - this.jammerCurrentAimElevDeg) * Math.min(1, dt * 5);
+      const targetManualElev = THREE.MathUtils.clamp(cfg.rfJammer.manualElevationDeg ?? 15, -10, 82);
+      this.jammerCurrentAimElevDeg += (targetManualElev - this.jammerCurrentAimElevDeg) * Math.min(1, dt * 7);
     }
 
     const panRad = -THREE.MathUtils.degToRad(this.jammerCurrentAimAzDeg);
@@ -2098,6 +2107,9 @@ export class SceneManager {
     );
 
     // Advance Protocol Takeover handshake progress when conditions hold (blocked if UAV is RF-silent autonomous)
+    const jamBeamHalfDeg = Math.max(8, Math.min(45, (cfg.rfJammer.beamwidthDeg ?? 44) / 2));
+    const aimAzRad = THREE.MathUtils.degToRad(this.jammerCurrentAimAzDeg);
+    const aimElRad = THREE.MathUtils.degToRad(this.jammerCurrentAimElevDeg);
     if (
       !isAutonomousSilent &&
       cfg.subsystem === 'rf-jammer' &&
@@ -2106,8 +2118,17 @@ export class SceneManager {
     ) {
       const jamRangeM = getRFJammerMetrics(cfg.rfJammer).effectiveRangeM;
       const distM = Math.hypot(uavPosMeters.x, uavPosMeters.y, uavPosMeters.z);
-      const aimErr = Math.abs(((uavAzNowDeg - this.jammerCurrentAimAzDeg + 540) % 360) - 180);
-      const aimed = cfg.rfJammer.antennaType === 'omni' || aimErr <= 24;
+      const leadHorizU = Math.max(0.5, Math.hypot(this.uavPosU.x, this.uavPosU.z));
+      const leadElRad = Math.atan2(this.uavPosU.y - 3.83, leadHorizU);
+      const leadAzRad = THREE.MathUtils.degToRad(uavAzNowDeg);
+      const cosErr = THREE.MathUtils.clamp(
+        Math.cos(leadElRad) * Math.cos(aimElRad) * Math.cos(leadAzRad - aimAzRad) +
+          Math.sin(leadElRad) * Math.sin(aimElRad),
+        -1,
+        1
+      );
+      const aimErr = THREE.MathUtils.radToDeg(Math.acos(cosErr));
+      const aimed = cfg.rfJammer.antennaType === 'omni' || aimErr <= jamBeamHalfDeg;
       if (!losCheck.isNLOS && aimed && distM <= jamRangeM) {
         this.takeoverProgressPct = Math.min(100, this.takeoverProgressPct + dt * 42);
       } else if (this.takeoverProgressPct < 100) {
@@ -2126,7 +2147,8 @@ export class SceneManager {
       losCheck.isNLOS,
       sweepPhase,
       this.takeoverProgressPct,
-      cfg.rfSensor.uavFlightMode
+      cfg.rfSensor.uavFlightMode,
+      this.jammerCurrentAimElevDeg
     );
 
     // 4. Execute Soft-Kill Countermeasure UAV Flight Behavior in Real Time!
@@ -2574,7 +2596,7 @@ export class SceneManager {
               : cfg.rfJammer.waveform === 'sweeping'
                 ? 1.1
                 : 0.78;
-      const tanHalf = Math.tan(THREE.MathUtils.degToRad(22));
+      const tanHalf = Math.tan(THREE.MathUtils.degToRad(jamBeamHalfDeg));
       for (let i = 0; i < this.jammerWaveRings.length; i++) {
         const ring = this.jammerWaveRings[i];
         ring.visible = showWaves;
@@ -2679,9 +2701,17 @@ export class SceneManager {
         ) {
           const fJamRangeM = getRFJammerMetrics(cfg.rfJammer).effectiveRangeM;
           const fDistM = Math.hypot(fPosMeters.x, fPosMeters.y, fPosMeters.z);
-          const fAzDeg = xzToAzimuthDeg(agent.posU.x, agent.posU.z);
-          const fAimErr = Math.abs(((fAzDeg - this.jammerCurrentAimAzDeg + 540) % 360) - 180);
-          const fAimed = cfg.rfJammer.antennaType === 'omni' || fAimErr <= 24;
+          const fAzRad = THREE.MathUtils.degToRad(xzToAzimuthDeg(agent.posU.x, agent.posU.z));
+          const fHorizU = Math.max(0.5, Math.hypot(agent.posU.x, agent.posU.z));
+          const fElRad = Math.atan2(agent.posU.y - 3.83, fHorizU);
+          const fCosErr = THREE.MathUtils.clamp(
+            Math.cos(fElRad) * Math.cos(aimElRad) * Math.cos(fAzRad - aimAzRad) +
+              Math.sin(fElRad) * Math.sin(aimElRad),
+            -1,
+            1
+          );
+          const fAimErr = THREE.MathUtils.radToDeg(Math.acos(fCosErr));
+          const fAimed = cfg.rfJammer.antennaType === 'omni' || fAimErr <= jamBeamHalfDeg;
           if (!fLos.isNLOS && fAimed && fDistM <= fJamRangeM) {
             agent.takeoverPct = Math.min(100, agent.takeoverPct + dt * 48);
           } else if (agent.takeoverPct < 100) {
@@ -2699,7 +2729,8 @@ export class SceneManager {
           fLos.isNLOS,
           sweepPhase,
           agent.takeoverPct,
-          cfg.rfSensor.uavFlightMode
+          cfg.rfSensor.uavFlightMode,
+          this.jammerCurrentAimElevDeg
         );
 
         // Execute soft-kill countermeasure motion OR formation patrol
@@ -2814,7 +2845,8 @@ export class SceneManager {
         cfg.rfSensor,
         cfg.coords,
         cfg.eoIr.targetUavType,
-        activeJamTargetId
+        activeJamTargetId,
+        this.jammerCurrentAimElevDeg
       );
 
       // Keep Pilot locator & emerald Remote ID ground link visible if ANY swarm UAV has Remote ID decoded

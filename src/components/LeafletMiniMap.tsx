@@ -470,7 +470,7 @@ export const LeafletMiniMap: React.FC<LeafletMiniMapProps> = ({
     } else if (subsystem === 'rf-jammer' && rfJammer.antennaType === 'directional') {
       isDirectional = true;
       sectorCenterAz = telemetry?.rfJammer.aimAzimuthDeg ?? rfJammer.manualAzimuthDeg;
-      sectorSpan = 44;
+      sectorSpan = rfJammer.beamwidthDeg;
     }
 
     if (coverageCircleRef.current) {

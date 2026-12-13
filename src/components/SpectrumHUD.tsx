@@ -563,6 +563,16 @@ export const SpectrumHUD: React.FC<SpectrumHUDProps> = ({
                   </strong>
                 </span>
               )}
+              {rfJammer.antennaType === 'directional' && (
+                <span>
+                  Chùm{' '}
+                  <strong className="text-slate-200">{rfJammer.beamwidthDeg}°</strong>
+                  {' · '}EL{' '}
+                  <strong className="text-slate-200">
+                    {Math.round(telemetry?.rfJammer.aimElevationDeg ?? rfJammer.manualElevationDeg)}°
+                  </strong>
+                </span>
+              )}
               <span
                 className={
                   telemetry?.rfJammer.isNLOS ? 'text-amber-400 font-semibold' : 'text-emerald-400'

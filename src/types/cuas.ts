@@ -287,6 +287,8 @@ export interface RFJammerParams {
   antennaType: JammerAntennaType;
   autoTrack: boolean;
   manualAzimuthDeg: number;
+  beamwidthDeg: number; // Directional cone full opening angle: 16 - 90 deg
+  manualElevationDeg: number; // Directional gun manual elevation angle: -5 - 75 deg
   // RF Jamming parameters
   bandRC24: boolean;
   bandRC58: boolean;
@@ -323,6 +325,7 @@ export interface RFJammerTelemetry {
   uavAltitudeM: number;
   uavAzimuthDeg: number;
   aimAzimuthDeg: number;
+  aimElevationDeg: number;
   isAimedAtUav: boolean;
   isNLOS: boolean;
   nlosPenaltyDb: number;
